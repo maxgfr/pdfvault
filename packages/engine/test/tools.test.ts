@@ -450,11 +450,20 @@ describe("images", () => {
 });
 
 describe("workspace key derivation", () => {
-  test("argon2id is deterministic per salt", async () => {
+  test("argon2id is deterministic per salt, at the format's fixed costs", async () => {
     const salt = new Uint8Array(16).fill(7);
-    const a = await engine.core("kdf", [salt], { passphrase: "correct horse", memoryKib: 8192, iterations: 1 });
-    const b = await engine.core("kdf", [salt], { passphrase: "correct horse", memoryKib: 8192, iterations: 1 });
+    const a = await engine.core("kdf", [salt], { passphrase: "correct horse" });
+    const b = await engine.core("kdf", [salt], { passphrase: "correct horse" });
     expect(a.files[0]!.bytes).toEqual(b.files[0]!.bytes);
     expect(a.files[0]!.bytes).toHaveLength(32);
+  });
+
+  test("costs are not options: a request that names them is refused before any work", async () => {
+    const salt = new Uint8Array(16).fill(7);
+    const start = performance.now();
+    await expect(
+      engine.core("kdf", [salt], { passphrase: "x", memoryKib: 4 * 1024 * 1024, iterations: 64 }),
+    ).rejects.toMatchObject({ code: "invalid_option" });
+    expect(performance.now() - start).toBeLessThan(500);
   });
 });

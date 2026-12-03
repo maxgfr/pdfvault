@@ -1,0 +1,81 @@
+# Dependency updates, checked every day. A new version is only proposed three days after it is
+# published (security updates are not delayed), so a compromised release has time to be noticed
+# and yanked.
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: fix
+      prefix-development: chore
+      include: scope
+    groups:
+      # pqbox: the vault's Argon2id and the crypto it brings.
+      crypto:
+        patterns:
+          - pqbox
+          - getrandom
+      pdf:
+        patterns:
+          - lopdf
+          - hayro*
+      office:
+        patterns:
+          - office2pdf*
+          - typst*
+      wasm-bindgen:
+        patterns:
+          - wasm-bindgen
+          - js-sys
+      rust-dependencies:
+        patterns: ["*"]
+
+  # The fuzz targets have their own lockfile.
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      fuzz:
+        patterns: ["*"]
+
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: fix
+      prefix-development: chore
+      include: scope
+    groups:
+      # The vault's encryption and the model checksums.
+      crypto:
+        patterns:
+          - pqbox
+      js-dependencies:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]

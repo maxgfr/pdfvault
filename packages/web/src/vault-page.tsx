@@ -57,8 +57,9 @@ export function VaultPage() {
         </a>
         <h1>Encrypted vault</h1>
         <p>
-          Optional. Keep files in this browser, encrypted with AES-256-GCM under a key derived from your passphrase (Argon2id). It
-          locks itself after 5 minutes idle or when you leave the tab. Without the passphrase nobody, including you, can read it.
+          Optional. Keep files in this browser, encrypted on your device with XChaCha20-Poly1305 under a key derived from your
+          passphrase with Argon2id, via pqbox. It locks itself after 5 minutes idle or when you leave the tab. Without the
+          passphrase nobody, including you, can read it.
         </p>
       </header>
 

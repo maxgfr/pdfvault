@@ -77,9 +77,10 @@ export function modelMissing(id: ModelPackId, hint?: string): EngineError {
   return new EngineError("model_missing", `${MODEL_PACKS[id].title} is not downloaded yet (${megabytes(packBytes(id))})${how}`, id);
 }
 
+/** SHA-256 (pqbox), in hex: what the pinned model checksums are compared with. */
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  const { sha256 } = await import("pqbox");
+  return Array.from(sha256(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /** "31 MB": sizes as people read them in a download prompt. */

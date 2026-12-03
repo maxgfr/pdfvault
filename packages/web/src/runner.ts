@@ -78,9 +78,9 @@ export async function runJob(
   });
 }
 
-/** Argon2id in a worker: the derived bytes, to import and wipe right away. */
-export async function runKdf(passphrase: string, salt: Uint8Array, params: { memoryKib: number; iterations: number }): Promise<Uint8Array> {
-  const result = await runJob("core:kdf", [salt], { passphrase, ...params }, [], () => {});
+/** Argon2id (pqbox, in the Rust engine, at the vault format's costs) in a worker: the 32-byte vault key. */
+export async function runKdf(passphrase: string, salt: Uint8Array): Promise<Uint8Array> {
+  const result = await runJob("core:kdf", [salt], { passphrase }, [], () => {});
   const key = result.files[0]?.bytes;
   if (!key || key.length !== 32) throw new EngineError("internal", "key derivation failed");
   return key;

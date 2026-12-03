@@ -26,7 +26,11 @@ check(
     entrypoints: [`${here}index.html`],
     outdir: dist,
     minify: true,
-    publicPath: "./",
+    // Code loaded with import() gets its own chunk: pqbox (the vault's crypto) only when the vault is used.
+    splitting: true,
+    // Absolute: a chunk loaded with import() is resolved from the chunk that imports it (in assets/),
+    // so a relative "./assets/…" would point at assets/assets/.
+    publicPath: BASE,
     naming: { entry: "[name].[ext]", chunk: "assets/[name]-[hash].[ext]", asset: "assets/[name]-[hash].[ext]" },
     define: { "process.env.NODE_ENV": '"production"' },
   }),

@@ -4,7 +4,7 @@
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { MODEL_PACKS, packBytes, type ModelPackId } from "@pdfvault/engine";
+import { MODEL_PACKS, packBytes, sha256Hex, type ModelPackId } from "@pdfvault/engine";
 
 /** $PDFVAULT_MODELS, else the user's cache folder. */
 export function modelDir(): string {
@@ -44,17 +44,15 @@ export async function pull(id: ModelPackId, progress?: (done: number, total: num
     }
     const res = await fetch(f.url);
     if (!res.ok || !res.body) throw new Error(`${f.name}: HTTP ${res.status}`);
-    // Streamed to disk aside, then renamed: an interrupted download never looks installed.
-    const hash = new Bun.CryptoHasher("sha256");
+    // Streamed to disk aside, checked, then renamed: an interrupted download never looks installed.
     const part = Bun.file(`${path}.part`).writer();
     for await (const chunk of res.body) {
-      hash.update(chunk);
       part.write(chunk);
       done += chunk.length;
       report();
     }
     await part.end();
-    const actual = hash.digest("hex");
+    const actual = await sha256Hex(await Bun.file(`${path}.part`).bytes());
     if (actual !== f.sha256) {
       await rm(`${path}.part`, { force: true });
       throw new Error(`${f.name}: checksum ${actual} does not match ${f.sha256}`);

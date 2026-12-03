@@ -1,48 +1,35 @@
-//! Argon2id key derivation for the encrypted workspace. The derived bytes
-//! are imported straight into WebCrypto as a non-extractable AES-GCM key.
+//! Argon2id key derivation for the encrypted workspace, through pqbox
+//! (`pqbox::password::derive_key`). The 32 derived bytes are the vault's
+//! XChaCha20-Poly1305 key, which the site uses with pqbox too.
+//!
+//! The costs belong to the vault's format version (2): pqbox's defaults,
+//! 64 MiB, 3 passes, 1 lane. They are not options and are never read from
+//! stored data, so nothing a page or a stored header says can change them.
 
 use crate::error::{Error, Result};
-use argon2::{Algorithm, Argon2, Params, Version};
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct KdfOptions {
     pub passphrase: String,
-    /// Memory cost in KiB.
-    pub memory_kib: u32,
-    pub iterations: u32,
 }
 
-impl Default for KdfOptions {
-    fn default() -> Self {
-        // OWASP's Argon2id baseline: 64 MiB, 3 passes, 1 lane.
-        KdfOptions {
-            passphrase: String::new(),
-            memory_kib: 64 * 1024,
-            iterations: 3,
-        }
-    }
+/// Argon2id costs of vault format version 2.
+pub fn params() -> pqbox::password::Params {
+    pqbox::password::Params::default()
 }
 
+/// The vault key: Argon2id of the passphrase with `salt`, at the costs of
+/// format version 2. pqbox refuses salts under 16 bytes.
 pub fn derive_key(salt: &[u8], o: &KdfOptions) -> Result<[u8; 32]> {
     if o.passphrase.is_empty() {
         return Err(Error::option("the passphrase is empty"));
     }
-    if salt.len() < 16 {
-        return Err(Error::option("the salt must be at least 16 bytes"));
-    }
-    if !(8 * 1024..=1024 * 1024).contains(&o.memory_kib) || !(1..=20).contains(&o.iterations) {
-        return Err(Error::option(
-            "Argon2 cost is outside 8 MiB-1 GiB, 1-20 passes",
-        ));
-    }
-    let params = Params::new(o.memory_kib, o.iterations, 1, Some(32))
-        .map_err(|e| Error::option(e.to_string()))?;
+    let derived = pqbox::password::derive_key(o.passphrase.as_bytes(), salt, params(), 32)
+        .map_err(|e| Error::option(format!("key derivation: {e}")))?;
     let mut key = [0u8; 32];
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(o.passphrase.as_bytes(), salt, &mut key)
-        .map_err(|e| Error::option(e.to_string()))?;
+    key.copy_from_slice(derived.as_bytes());
     Ok(key)
 }
 
@@ -50,30 +37,33 @@ pub fn derive_key(salt: &[u8], o: &KdfOptions) -> Result<[u8; 32]> {
 mod tests {
     use super::*;
 
+    fn opts(passphrase: &str) -> KdfOptions {
+        KdfOptions {
+            passphrase: passphrase.into(),
+        }
+    }
+
     #[test]
-    fn deterministic_and_salted() {
-        let o = KdfOptions {
-            passphrase: "correct horse".into(),
-            memory_kib: 8192,
-            iterations: 1,
-        };
-        let a = derive_key(&[1; 16], &o).unwrap();
-        assert_eq!(a, derive_key(&[1; 16], &o).unwrap());
-        assert_ne!(a, derive_key(&[2; 16], &o).unwrap());
-        let other = KdfOptions {
-            passphrase: "wrong horse".into(),
-            ..o
-        };
-        assert_ne!(a, derive_key(&[1; 16], &other).unwrap());
-        assert!(
-            derive_key(
-                &[1; 8],
-                &KdfOptions {
-                    passphrase: "x".into(),
-                    ..Default::default()
-                }
-            )
-            .is_err()
-        );
+    fn format_v2_costs_are_pqbox_defaults() {
+        let p = params();
+        assert_eq!((p.m_cost, p.t_cost, p.p_cost), (64 * 1024, 3, 1));
+    }
+
+    #[test]
+    fn argon2id_through_pqbox_salted_and_keyed_by_the_passphrase() {
+        let a = derive_key(&[1; 16], &opts("correct horse")).unwrap();
+        let direct = pqbox::password::derive_key(b"correct horse", &[1; 16], params(), 32).unwrap();
+        assert_eq!(&a[..], direct.as_bytes());
+        assert_ne!(a, derive_key(&[2; 16], &opts("correct horse")).unwrap());
+        assert_ne!(a, derive_key(&[1; 16], &opts("wrong horse")).unwrap());
+    }
+
+    #[test]
+    fn refuses_bad_inputs_and_cost_options() {
+        assert!(derive_key(&[1; 8], &opts("x")).is_err());
+        assert!(derive_key(&[1; 16], &opts("")).is_err());
+        // Costs are not options: a request that names them is refused.
+        let crafted = r#"{"passphrase":"x","memoryKib":1048576,"iterations":64}"#;
+        assert!(serde_json::from_str::<KdfOptions>(crafted).is_err());
     }
 }
