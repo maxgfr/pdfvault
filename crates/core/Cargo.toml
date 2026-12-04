@@ -12,8 +12,9 @@ lopdf.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 jpeg-encoder = "0.7"
 miniz_oxide = "0.9"
-# The vault key: Argon2id (password::derive_key). Default features only: no paranoid suite.
-pqbox = "1.1"
+# The vault key: Argon2id (password::derive_key). Only the `password` feature: no post-quantum
+# suite, which pdfvault never calls (1.2 for the cargo features).
+pqbox = { version = "1.2", default-features = false, features = ["password"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
