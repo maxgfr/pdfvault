@@ -19,7 +19,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 crc32fast = "1"
-color_quant = "1"
+color_quant = "2"
 getrandom = { version = "0.4", features = ["wasm_js"] }
 hayro-cmap = { version = "0.1", default-features = false }
 harfrust = { version = "0.15", optional = true }
