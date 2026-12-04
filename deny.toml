@@ -17,7 +17,6 @@ ignore = [
   { id = "RUSTSEC-2026-0192", reason = "ttf-parser (unmaintained) via typst-library, fontdb, rustybuzz and krilla: Typst's font reader" },
   { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml (unmaintained) via typst-library and hayagriva -> serde_yaml, behind Typst's yaml() and YAML bibliographies, which office2pdf never emits" },
   { id = "RUSTSEC-2024-0320", reason = "yaml-rust (unmaintained) via typst-library -> two-face / syntect, which reads syntax definitions (the bundled ones), not the code it highlights" },
-  { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 (unmaintained proc-macro, build time only) via pqbox -> libcrux-ml-kem -> libcrux-intrinsics -> core-models -> hax-lib -> hax-lib-macros; libcrux-ml-kem 0.0.12 (latest) pins hax-lib 0.3, and pdfvault calls only pqbox's Argon2id, which does not use ML-KEM" },
 ]
 
 [licenses]
