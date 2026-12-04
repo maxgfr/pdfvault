@@ -1,5 +1,6 @@
 # osv-scanner (CI): the advisories deny.toml ignores, with the same reasons.
-# All are reached only through office2pdf (pdfvault-office, its own lazy wasm module).
+# All but RUSTSEC-2026-0173 (via pqbox) are reached only through office2pdf
+# (pdfvault-office, its own lazy wasm module).
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0194"
@@ -36,3 +37,7 @@ reason = "unsafe-libyaml (unmaintained) via typst-library and hayagriva -> serde
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0320"
 reason = "yaml-rust (unmaintained) via typst-library -> two-face / syntect, which reads syntax definitions (the bundled ones), not the code it highlights"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0173"
+reason = "proc-macro-error2 (unmaintained proc-macro, build time only) via pqbox -> libcrux-ml-kem -> libcrux-intrinsics -> core-models -> hax-lib -> hax-lib-macros; libcrux-ml-kem 0.0.12 (latest) pins hax-lib 0.3, and pdfvault calls only pqbox's Argon2id, which does not use ML-KEM"
