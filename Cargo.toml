@@ -15,8 +15,8 @@ pdfvault-core = { path = "crates/core" }
 pdfvault-render = { path = "crates/render" }
 pdfvault-ocr = { path = "crates/ocr" }
 pdfvault-office = { path = "crates/office" }
-lopdf = { version = "0.47", default-features = false, features = ["wasm_js"] }
-hayro = { version = "0.8", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
+lopdf = { version = "0.48", default-features = false, features = ["wasm_js"] }
+hayro = { version = "0.9", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
 rten-tensor = "0.28"
 wasm-bindgen = "0.2"
