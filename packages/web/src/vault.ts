@@ -137,6 +137,11 @@ class Vault {
     if (passphrase.length < 8) throw new Error("use at least 8 characters");
     const old = await this.#header();
     if (current<Header>(old)) throw new Error("a vault already exists here");
+    // Written by a newer version of the app (this page is out of date): never erase it.
+    const version = (old as { v?: unknown } | undefined)?.v;
+    if (typeof version === "number" && version > FORMAT_VERSION) {
+      throw new Error("this vault was saved by a newer version of pdfvault: reload the page to update");
+    }
     // A vault in an earlier format cannot be opened any more: start clean.
     if (old !== undefined) await tx("files", "readwrite", (s) => s.clear());
     const salt = await newSalt();
