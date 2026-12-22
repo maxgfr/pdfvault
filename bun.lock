@@ -24,14 +24,14 @@
       "name": "@pdfvault/engine",
       "version": "0.0.0",
       "dependencies": {
-        "pqbox": "^1.4.0",
+        "pqbox": "^1.4.1",
       },
     },
     "packages/web": {
       "name": "@pdfvault/web",
       "version": "0.0.0",
       "dependencies": {
-        "pqbox": "^1.4.0",
+        "pqbox": "^1.4.1",
         "react": "19.3.1",
         "react-dom": "19.3.1",
       },
@@ -145,7 +145,7 @@
 
     "playwright-core": ["playwright-core@1.65.1", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-hqPpz7blSMPxWVdoeE1yiBSzXsKiVOd2k+kjCvmUywD2GPO2Dd9HfcWnq9NN0GHbNZDFgZ9JfBFr+X5/BLo0qw=="],
 
-    "pqbox": ["pqbox@1.4.0", "", {}, "sha512-pZr3T7Oyx2QMObhbaZX41MGnlS9z9/nj4SEIfsp1sWzd97ML6qBjf3tNhpzuPsj9tkkLUvXvYmEPH7z7d1JYVQ=="],
+    "pqbox": ["pqbox@1.4.1", "", {}, "sha512-eM6S7wsTyihgNLOjSX6AyWbODoTdsvJQTa3tSUWrKXT/7/cL+fJt5BCLXhylMQf5Dkg8+Z7LWNO6M7Z0iA3ogg=="],
 
     "react": ["react@19.3.1", "", {}, "sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw=="],
 
