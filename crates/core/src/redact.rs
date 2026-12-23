@@ -128,6 +128,63 @@ pub fn remove_annotations(
     Ok(n)
 }
 
+/// Whether a structure element's kids name one of `pages` themselves.
+fn names_page(kids: &Object, pages: &HashSet<ObjectId>) -> bool {
+    match kids {
+        Object::Array(a) => a.iter().any(|k| names_page(k, pages)),
+        Object::Dictionary(d) => d
+            .get(b"Pg")
+            .and_then(Object::as_reference)
+            .is_ok_and(|id| pages.contains(&id)),
+        _ => false,
+    }
+}
+
+/// Tagged PDFs repeat text in their structure tree, for screen readers: drop
+/// the replacement text (ActualText, Alt, E) and the title of the elements of
+/// redacted `pages` and of the ones around them, which would still say what
+/// the boxes took out. An element that names no page may hold one of them, so
+/// it loses them too.
+pub fn clear_structure_text(doc: &mut Document, pages: &HashSet<ObjectId>) {
+    if pages.is_empty() {
+        return;
+    }
+    let mut todo = vec![];
+    for (id, obj) in &doc.objects {
+        let Object::Dictionary(d) = obj else {
+            continue;
+        };
+        // A structure element: /Type is optional, /S and a parent are not.
+        let element = d.get(b"S").and_then(Object::as_name).is_ok()
+            && d.get(b"P").and_then(Object::as_reference).is_ok();
+        let elsewhere = d
+            .get(b"Pg")
+            .and_then(Object::as_reference)
+            .is_ok_and(|page| !pages.contains(&page));
+        if element && (!elsewhere || d.get(b"K").is_ok_and(|k| names_page(k, pages))) {
+            todo.push(*id);
+        }
+    }
+    let mut seen = HashSet::new();
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(Object::Dictionary(d)) = doc.objects.get_mut(&id) else {
+            continue;
+        };
+        if !d.has(b"S") {
+            continue;
+        }
+        for key in [b"ActualText".as_slice(), b"Alt", b"E", b"T"] {
+            d.remove(key);
+        }
+        if let Ok(parent) = d.get(b"P").and_then(Object::as_reference) {
+            todo.push(parent);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +222,37 @@ mod tests {
         assert!(
             text.contains("fox jumps") && text.contains("Second line"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn the_structure_tree_forgets_redacted_pages_only() {
+        use lopdf::dictionary;
+        let mut doc = pdf::load(&fixtures::text_pdf(2), None).unwrap();
+        let ids = pdf::page_ids(&doc);
+        let root = doc.new_object_id();
+        let element = |doc: &mut Document, parent: ObjectId, page: Option<ObjectId>| {
+            let mut d = dictionary! {
+                "S" => "P",
+                "P" => parent,
+                "ActualText" => Object::string_literal("secret"),
+                "Alt" => Object::string_literal("secret"),
+            };
+            if let Some(p) = page {
+                d.set("Pg", p);
+            }
+            doc.add_object(d)
+        };
+        let around = element(&mut doc, root, Some(ids[1]));
+        let first = element(&mut doc, around, Some(ids[0]));
+        let second = element(&mut doc, root, Some(ids[1]));
+        let loose = element(&mut doc, root, None);
+        clear_structure_text(&mut doc, &HashSet::from([ids[0]]));
+        let said = |id| doc.get_dictionary(id).unwrap().has(b"ActualText");
+        assert!(!said(first) && !said(around) && !said(loose));
+        assert!(
+            said(second),
+            "the other page keeps its text for screen readers"
         );
     }
 

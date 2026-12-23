@@ -32,7 +32,7 @@ use crate::stamp::{self, cm, parse_color};
 use crate::textedit;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// First baseline of a text item sits this many font sizes below its top.
 pub const TEXT_ASCENT: f32 = 0.8;
@@ -1682,6 +1682,8 @@ pub fn edit(inputs: &[Vec<u8>], o: &EditOptions) -> Result<(Vec<u8>, EditReport)
     }
     report.flatten.sort_unstable();
     report.flatten.dedup();
+    let redacted: HashSet<ObjectId> = boxes.keys().map(|&p| ids[p]).collect();
+    redact::clear_structure_text(&mut doc, &redacted);
 
     // 2. Everything drawn, page by page in item order; redaction boxes last.
     let mut fonts = Fonts::new(attachments, o)?;
