@@ -53,6 +53,28 @@ async function createVault(page: Page) {
   await expect(page.getByRole("button", { name: "Lock now" })).toBeVisible({ timeout: 30_000 });
 }
 
+/** Keeps the engine from starting jobs of one tool, after the first `free` ones, until the returned function is called. */
+async function hold(page: Page, tool: string, free = 0) {
+  await page.addInitScript(
+    ([name, free]) => {
+      const held: (() => void)[] = [];
+      let jobs = 0;
+      const Real = window.Worker;
+      window.Worker = class extends Real {
+        constructor(url: string | URL, options?: WorkerOptions) {
+          super(url, options);
+          if (options?.name !== name || jobs++ < Number(free)) return;
+          const post = this.postMessage.bind(this) as (message: unknown) => void;
+          this.postMessage = (message: unknown) => void held.push(() => post(message));
+        }
+      };
+      Object.assign(window, { letGo: () => held.splice(0).forEach((go) => go()) });
+    },
+    [`pdfvault-${tool}`, free] as const,
+  );
+  return () => page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+}
+
 test("the skip link goes to the content of the page shown", async ({ page }) => {
   await page.goto("./#/privacy");
   const title = page.getByRole("heading", { level: 1, name: "How pdfvault keeps files private" });
@@ -86,6 +108,27 @@ test("a file with edits left in the editor is not removed without asking", async
   await page.goto("./#/edit");
   await expect(page.getByText("Your edits are as you left them.")).toBeVisible();
   await expect(order.getByRole("button", { name: "Go to page 3" })).toHaveCount(0);
+});
+
+test("the ZIP of a batch waits for its last file", async ({ page }) => {
+  const letGo = await hold(page, "rotate", 2);
+  await page.goto("./");
+  await drop(page, ["One", "Two", "Three"].map((name) => file(`${name}.pdf`, pdf(name))));
+  await page.locator(".ws-more summary").click();
+  await page.locator(".ws-more").getByRole("button", { name: "Rotate pages" }).click();
+  const panel = page.locator(".ws-panel");
+  await panel.getByRole("button", { name: "Rotate pages", exact: true }).click();
+  await expect(panel.locator(".outcome")).toHaveCount(2, { timeout: 90_000 });
+  const zip = panel.getByRole("button", { name: "Download all as ZIP" });
+  await expect(zip).toBeDisabled();
+
+  // The last job may still be on its way to where it is held.
+  await expect(async () => {
+    await letGo();
+    await expect(panel.locator(".outcome")).toHaveCount(3, { timeout: 1000 });
+  }).toPass({ timeout: 90_000 });
+  const [dl] = await Promise.all([page.waitForEvent("download"), zip.click()]);
+  expect(execFileSync("unzip", ["-Z1", (await dl.path())!]).toString().trim().split("\n")).toHaveLength(3);
 });
 
 test("edits are still there after a visit to another page, and closing the tab asks first", async ({ page }) => {

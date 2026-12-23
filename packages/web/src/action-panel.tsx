@@ -332,6 +332,8 @@ export function ActionPanel({ groups, ready, hint, submitLabel, fileActions, res
                 <button
                   type="button"
                   className="secondary"
+                  // Not before the last result: the ZIP would leave some out without a word.
+                  disabled={running}
                   onClick={() => {
                     setZipError(null);
                     const names = distinctNames(allFiles.map((f) => f.name));
