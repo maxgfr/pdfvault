@@ -84,7 +84,12 @@ export function About() {
           A changed copy of a digitally signed PDF no longer carries a valid signature, and a changed copy of a protected PDF is
           not protected any more. The result says so; your file stays as it was.
         </li>
-        <li>Redaction cleans the pages, not the document's title, properties, bookmarks and attached files.</li>
+        <li>
+          Redaction also removes the document's properties and attached files, and takes the redacted words out of its bookmarks,
+          comments, form values and link names. It cannot look for the words of a scan or a drawing, nor for another spelling: the
+          result says what is left to check. Shapes that cross the edge of a box stay in the file, hidden under it, and an embedded
+          font still holds the letters it had.
+        </li>
         <li>
           Office to PDF lays Word, Excel and PowerPoint files out again with Typst (through office2pdf), so line and page breaks
           can differ from Office. Calibri and Cambria are drawn with Carlito and Caladea, which have the same metrics (SIL Open

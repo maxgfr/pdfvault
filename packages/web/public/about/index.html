@@ -61,7 +61,8 @@ footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px so
 <ul>
 <li>The signature is a picture on the page. It is not a certified electronic signature.</li>
 <li>Changing a digitally signed PDF breaks its signature, and pdfvault tells you when that happens.</li>
-<li>Redaction does not touch the title, the properties, the bookmarks or the attachments. Clear the metadata separately.</li>
+<li>Redaction also removes the title, the other properties and the attached files, and takes the redacted words out of the bookmarks, comments, form fields and link names. It cannot look for words it cannot read, in a scan or a drawing, nor for another spelling: the result says what is left to check.</li>
+<li>A shape that crosses the edge of a redaction box stays in the file, hidden under it, and the fonts in the file still hold the letters they had.</li>
 <li>Office files are laid out again, so lines and pages may break elsewhere than in Word. The old .doc, .xls and .ppt formats are not read.</li>
 <li>When you change a paragraph, what is below it does not move.</li>
 <li>Text recognition covers 50 languages, in Latin letters, Chinese and Japanese. It does not read vertical text.</li>

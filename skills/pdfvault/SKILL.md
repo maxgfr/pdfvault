@@ -71,6 +71,7 @@ OCR needs a model the CLI does not ship (PP-OCRv6 small, 31 MB). Without a termi
 - `object` moves (`dx`, `dy`), scales (`sx`, `sy`, about the box's corner) or deletes (`"delete": true`) one of the page's own images (`kind: "image"`), drawings (`"form"`) or shapes (`"path"`); `index` counts them in the page's drawing order.
 - `highlight` and `note` become real annotations; everything else is drawn into the page.
 - `redact` deletes what is under the box (glyphs, image pixels, shapes inside it, annotations and fields over it) and keeps the rest of the page as it was, text included; a page that cannot be redacted with certainty becomes an image. `"redaction": "flatten"` turns every redacted page into an image.
+- A redaction also removes the document's properties and attached files, and takes the redacted words out of bookmarks, comments, form fields and link names: the report's `traces` counts them (`cleaned`), with what is `left`. It does not remove the words from pages without a box. Tell the user when `traces.unreadPages` is not empty (a scan or a drawing under a box: nothing could be looked for) or when `left` counts bookmarks, comments or fields: someone must read them, because initials or another spelling are not recognised. Tell them too when attached files were removed.
 - Field names come from the form; filling an unknown name fails. `order` drops, repeats and turns pages (`rotate` in degrees clockwise).
 
 ## Limits
