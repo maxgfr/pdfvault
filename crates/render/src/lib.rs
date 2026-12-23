@@ -6,7 +6,7 @@ use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, SoftMask, interpret_page,
+    InterpreterCache, InterpreterSettings, RenderContent, SoftMask, interpret_page,
 };
 use hayro::hayro_syntax::{LoadPdfError, Pdf};
 use hayro::kurbo::{Affine, BezPath, Point, Rect};
@@ -51,7 +51,11 @@ pub fn render_page(pdf: &Pdf, index: usize, dpi: f32) -> Result<RgbaImage> {
         page,
         &cache,
         &InterpreterSettings::default(),
-        &RenderSettings::default(),
+        // Glyphs keep the outlines of the font at every resolution.
+        &RenderSettings {
+            hinting: false,
+            ..Default::default()
+        },
         &PixmapSettings {
             x_scale: scale,
             y_scale: scale,
@@ -288,7 +292,7 @@ pub fn extract_text(
             &cache,
             page.xref(),
             InterpreterSettings {
-                render_annotations: false,
+                render_content: RenderContent::PAGE,
                 ..Default::default()
             },
         );
@@ -506,7 +510,7 @@ fn glyphs_left(pdf: &Pdf, index: usize, boxes: &[[f32; 4]]) -> bool {
         &cache,
         page.xref(),
         InterpreterSettings {
-            render_annotations: false,
+            render_content: RenderContent::PAGE,
             ..Default::default()
         },
     );

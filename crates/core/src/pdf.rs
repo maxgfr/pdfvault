@@ -152,7 +152,7 @@ pub fn resolve<'a>(doc: &'a Document, obj: &'a Object) -> &'a Object {
 pub fn num(obj: &Object) -> Option<f32> {
     match obj {
         Object::Integer(i) => Some(*i as f32),
-        Object::Real(r) => Some(*r),
+        Object::Real(r) => Some(*r as f32),
         _ => None,
     }
 }
@@ -360,7 +360,8 @@ pub fn pdf_string(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Format a number for a content stream without exponent notation.
-pub fn n(v: f32) -> String {
+pub fn n(v: impl Into<f64>) -> String {
+    let v = v.into();
     if (v - v.round()).abs() < 1e-4 {
         format!("{}", v.round() as i64)
     } else {
@@ -391,6 +392,9 @@ mod tests {
         assert_eq!(n(12.0), "12");
         assert_eq!(n(0.5), "0.5");
         assert_eq!(n(-3.25), "-3.25");
+        assert_eq!(n(0.1_f32), "0.1");
+        // A coordinate read from a page keeps the digits an f32 would lose.
+        assert_eq!(n(1234567.8912_f64), "1234567.8912");
     }
 
     #[test]

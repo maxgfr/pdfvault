@@ -344,7 +344,7 @@ fn number(text: &str) -> Object {
             .collect();
         if neg { format!("-{rest}") } else { rest }
     };
-    Object::Real(cleaned.parse::<f32>().unwrap_or(0.0))
+    Object::Real(cleaned.parse::<f64>().unwrap_or(0.0))
 }
 
 fn ends_word(s: &[u8], at: usize) -> bool {

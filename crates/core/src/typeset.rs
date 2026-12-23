@@ -424,7 +424,7 @@ impl<'a> Typesetter<'a> {
             });
             let count = f.remapper.num_gids();
             let widths: Vec<Object> = (0..count)
-                .map(|g| Object::Real(f.glyphs.get(&g).map(|e| e.0).unwrap_or(0.0)))
+                .map(|g| Object::from(f.glyphs.get(&g).map(|e| e.0).unwrap_or(0.0)))
                 .collect();
             let mut cid = dictionary! {
                 "Type" => "Font",

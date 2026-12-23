@@ -617,7 +617,7 @@ fn embed(
             "Type" => "FontDescriptor",
             "FontName" => Object::Name(name.clone().into_bytes()),
             "Flags" => flags,
-            "FontBBox" => bb.iter().map(|v| Object::Real(v * k)).collect::<Vec<_>>(),
+            "FontBBox" => bb.iter().map(|v| Object::from(v * k)).collect::<Vec<_>>(),
             "ItalicAngle" => m.italic_angle,
             "Ascent" => m.ascent * k,
             "Descent" => m.descent * k,
@@ -702,7 +702,7 @@ fn embed(
                 .filter(|_| *c != 0)
                 .and_then(|c| charmap.map(c))
                 .unwrap_or(GlyphId::NOTDEF);
-            Object::Real((advances.advance_width(gid).unwrap_or(0.0) * k).round())
+            Object::from((advances.advance_width(gid).unwrap_or(0.0) * k).round())
         })
         .collect();
     let mut new = dictionary! {
