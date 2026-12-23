@@ -1,7 +1,7 @@
 // Runs the real CLI as a subprocess: from source by default, or the compiled
 // binary when PDFVAULT_BIN points at one (CI does both).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { cp, mkdtemp, realpath, rm } from "node:fs/promises";
+import { cp, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -81,6 +81,26 @@ describe("running", () => {
     expect(again.code).toBe(1);
     expect(again.err).toContain("--force");
     expect(cli(["rotate", "text-3.pdf", "-o", "r.pdf", "--force"]).code).toBe(0);
+  });
+
+  test("no result is written over a file the command reads, nor over another result", async () => {
+    const same = async (a: string, b: string) => Buffer.from(await Bun.file(`${dir}/${a}`).bytes()).equals(Buffer.from(await Bun.file(`${dir}/${b}`).bytes()));
+    await cp(`${dir}/text-3.pdf`, `${dir}/a.pdf`);
+    await cp(`${dir}/text-5.pdf`, `${dir}/a-compressed.pdf`);
+    // The result of the first is named like the second.
+    const batch = cli(["compress", "a.pdf", "a-compressed.pdf", "--force"]);
+    expect(batch.code).toBe(1);
+    expect(batch.err).toContain("refusing to overwrite the input a-compressed.pdf");
+    expect(await same("a-compressed.pdf", "text-5.pdf")).toBe(true);
+    // Through a link too.
+    await symlink("text-5.pdf", `${dir}/link.pdf`);
+    await cp(`${dir}/text-5.pdf`, `${dir}/copy.pdf`);
+    expect(cli(["rotate", "text-5.pdf", "-o", "link.pdf", "--force"]).err).toContain("refusing to overwrite the input");
+    expect(await same("text-5.pdf", "copy.pdf")).toBe(true);
+    // Two inputs, one output.
+    const both = cli(["rotate", "text-3.pdf", "copy.pdf", "-o", "one.pdf", "--force"]);
+    expect(both.code).toBe(1);
+    expect(both.err).toContain("another result of this command");
   });
 
   test("short aliases map to their option", () => {

@@ -40,6 +40,16 @@ interface Input {
   bytes: Uint8Array;
 }
 
+/** The file behind a path, whatever name leads to it: a link, another spelling, another case. */
+async function fileAt(path: string): Promise<string | null> {
+  try {
+    const { dev, ino } = await stat(path, { bigint: true });
+    return `${dev}:${ino}`;
+  } catch {
+    return null;
+  }
+}
+
 interface JobResult {
   input: string;
   ok: boolean;
@@ -452,6 +462,8 @@ export async function main(argv: string[]): Promise<number> {
   const { tool } = cmd;
   let p: Parsed;
   let inputs: Input[];
+  // Every file this run reads: no result may be written over one, --force or not.
+  const read: string[] = [];
   try {
     p = parseArgs(tool, cmd.rest);
     if (p.help) {
@@ -468,10 +480,12 @@ export async function main(argv: string[]): Promise<number> {
         const file = Bun.file(v.slice(1));
         if (!(await file.exists())) throw new UsageError(`--${kebab(f.name)}: ${v.slice(1)}: no such file`);
         p.options[f.name] = await file.text();
+        read.push(resolve(v.slice(1)));
       }
     }
     inputs = await Promise.all((await expandInputs(p.positional)).map(readInput));
     checkKinds(tool, inputs);
+    read.push(...inputs.flatMap((i) => i.path ?? []));
     if (p.output === "-" && jobs(tool, inputs).length > 1) throw new UsageError("-o - writes one file; give a single input");
   } catch (e) {
     if (e instanceof UsageError) {
@@ -510,6 +524,10 @@ export async function main(argv: string[]): Promise<number> {
     }
   };
 
+  const files = async (paths: string[]) => new Set((await Promise.all(paths.map(fileAt))).filter((f) => f !== null));
+  const kept = await files(read);
+  const written = new Set<string>();
+
   for (const job of jobs(tool, inputs)) {
     const label = job.map((i) => i.name).join(" + ");
     try {
@@ -524,13 +542,18 @@ export async function main(argv: string[]): Promise<number> {
         const single = result.files.length === 1;
         for (const file of result.files) {
           const path = await destination(p, job, file, single);
-          if (job.some((i) => i.path === path)) {
+          const there = await fileAt(path);
+          if (there && kept.has(there)) {
             throw new EngineError("invalid_option", `refusing to overwrite the input ${basename(path)}; choose another -o`);
+          }
+          if (there && written.has(there)) {
+            throw new EngineError("invalid_option", `${path} already holds another result of this command; choose a folder as -o, or run the files one by one`);
           }
           if (!p.force && (await Bun.file(path).exists())) {
             throw new EngineError("invalid_option", `${path} exists; pass --force to overwrite it`);
           }
           await Bun.write(path, file.bytes);
+          written.add((await fileAt(path)) ?? path);
           outputs.push({ path, bytes: file.bytes.length });
         }
       }
