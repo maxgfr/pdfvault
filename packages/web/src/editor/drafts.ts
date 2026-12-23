@@ -3,6 +3,7 @@
 // it, after a warning (main.tsx).
 
 import type { FormField, PageObject, Paragraph } from "@pdfvault/engine";
+import { useSyncExternalStore } from "react";
 import type { InFile } from "../action-panel.tsx";
 import { workspace } from "../workspace.ts";
 import type { ExtraFont } from "./fonts.ts";
@@ -26,12 +27,26 @@ export interface Draft {
 
 class Drafts {
   #kept = new Map<string, Draft>();
+  #listeners = new Set<() => void>();
   /** Whether the editor on screen holds edits that are in no file yet. */
   open = false;
 
   keep(d: Draft) {
     this.#kept.delete(d.file.key);
     this.#kept.set(d.file.key, d);
+    // The page that replaces the editor is drawn before the editor lets go.
+    for (const fn of this.#listeners) fn();
+  }
+
+  subscribe(fn: () => void): () => void {
+    this.#listeners.add(fn);
+    return () => this.#listeners.delete(fn);
+  }
+
+  /** Whether removing or replacing this file of yours would lose edits left in the editor. */
+  has(key: string): boolean {
+    const d = this.#kept.get(key);
+    return d !== undefined && workspace.get(key)?.bytes === d.file.bytes;
   }
 
   /** The draft of this file of yours, or the latest one; it is the editor's from now on. */
@@ -63,3 +78,12 @@ export function release(d: Pick<Draft, "pages" | "images">) {
 }
 
 export const drafts = new Drafts();
+
+/** The keys of `keys` with edits left in the editor. */
+export function useDrafts(keys: string[]): Set<string> {
+  const found = useSyncExternalStore(
+    (fn) => drafts.subscribe(fn),
+    () => keys.filter((k) => drafts.has(k)).join(" "),
+  );
+  return new Set(found ? found.split(" ") : []);
+}

@@ -2,6 +2,7 @@ import { useId, useRef, useState } from "react";
 import { ActionPanel, download, type Outcome, type Produced } from "./action-panel.tsx";
 import { moreActions, quickActions, type WorkAction } from "./actions.ts";
 import { ConfirmButton } from "./confirm-button.tsx";
+import { useDrafts } from "./editor/drafts.ts";
 import { Icon } from "./icons.tsx";
 import { foreignProtection } from "./messages.ts";
 import { bytes } from "./reports.tsx";
@@ -109,7 +110,10 @@ function view(f: WorkFile) {
   location.hash = "#/view";
 }
 
-function FileCard({ f, i, count, selected, onToggle }: { f: WorkFile; i: number; count: number; selected: boolean; onToggle: () => void }) {
+/** What a button says before it lets go of the version edited in the editor. */
+const LOSES_EDITS = "Lose the edits in progress";
+
+function FileCard({ f, i, count, selected, edited, onToggle }: { f: WorkFile; i: number; count: number; selected: boolean; edited: boolean; onToggle: () => void }) {
   const id = useId();
   const readable = f.kind === "pdf" && !f.locked;
   const thumb = f.thumb ? <img src={f.thumb} alt="" decoding="async" /> : <Icon name={f.kind === "image" ? "image" : "file"} />;
@@ -137,6 +141,11 @@ function FileCard({ f, i, count, selected, onToggle }: { f: WorkFile; i: number;
             </span>
           ) : null}
           {f.previous ? <span className="badge">Changed</span> : null}
+          {edited ? (
+            <span className="badge" title="Edits left in the editor, not saved to a PDF yet">
+              Being edited
+            </span>
+          ) : null}
           {f.signed ? (
             <span className="badge" title="Digitally signed: a copy made here no longer carries a valid signature">
               Signed
@@ -153,13 +162,13 @@ function FileCard({ f, i, count, selected, onToggle }: { f: WorkFile; i: number;
           </button>
         ) : null}
         {f.previous ? (
-          <button type="button" className="link small-link" onClick={() => workspace.restore(f.key)}>
+          <ConfirmButton className="link small-link" when={edited} confirm={LOSES_EDITS} onConfirm={() => workspace.restore(f.key)}>
             Restore original
-          </button>
+          </ConfirmButton>
         ) : f.next ? (
-          <button type="button" className="link small-link" onClick={() => workspace.redo(f.key)}>
+          <ConfirmButton className="link small-link" when={edited} confirm={LOSES_EDITS} onConfirm={() => workspace.redo(f.key)}>
             Back to the changed version
-          </button>
+          </ConfirmButton>
         ) : null}
         {f.unsaved ? (
           <button
@@ -186,8 +195,8 @@ function FileCard({ f, i, count, selected, onToggle }: { f: WorkFile; i: number;
         ) : null}
         <ConfirmButton
           className="icon"
-          when={Boolean(f.unsaved || f.next?.unsaved)}
-          confirm="Remove, not downloaded"
+          when={edited || Boolean(f.unsaved || f.next?.unsaved)}
+          confirm={edited ? "Remove, edits in progress too" : "Remove, not downloaded"}
           onConfirm={() => workspace.remove(f.key)}
           aria-label={`Remove ${f.name}`}
         >
@@ -198,10 +207,14 @@ function FileCard({ f, i, count, selected, onToggle }: { f: WorkFile; i: number;
   );
 }
 
+/** The file of yours a result takes the place of, when it maps one to one. */
+const replacedBy = (o: Outcome) => (o.inputs.length === 1 && o.files.length === 1 && workspace.get(o.inputs[0]!) ? o.inputs[0]! : undefined);
+
 /** Put a result back into the files: in place of its input when it maps one to one. */
 function keep(file: Produced, o: Outcome): "replaced" | "added" {
-  if (o.inputs.length === 1 && o.files.length === 1 && workspace.get(o.inputs[0]!)) {
-    workspace.replace(o.inputs[0]!, file.name, file.bytes);
+  const key = replacedBy(o);
+  if (key) {
+    workspace.replace(key, file.name, file.bytes);
     return "replaced";
   }
   workspace.add([{ name: file.name, bytes: file.bytes, unsaved: true }]);
@@ -210,6 +223,8 @@ function keep(file: Produced, o: Outcome): "replaced" | "added" {
 
 export function Workspace() {
   const files = useWorkspace();
+  const edited = useDrafts(files.map((f) => f.key));
+  const losesEdits = (o: Outcome) => edited.has(replacedBy(o) ?? "");
   const [off, setOff] = useState<Set<string>>(() => new Set());
   const [actionId, setActionId] = useState<string | null>(null);
   // By file, not by name: two files dropped from two folders can share theirs.
@@ -249,8 +264,8 @@ export function Workspace() {
           </button>
           <ConfirmButton
             className="link small-link"
-            when={workspace.unsaved}
-            confirm="Clear all, results not downloaded too"
+            when={workspace.unsaved || edited.size > 0}
+            confirm={edited.size ? "Clear all, edits in progress too" : "Clear all, results not downloaded too"}
             onConfirm={() => {
               workspace.clear();
               setActionId(null);
@@ -280,6 +295,7 @@ export function Workspace() {
             i={i}
             count={files.length}
             selected={!off.has(f.key) && f.kind !== "unsupported"}
+            edited={edited.has(f.key)}
             onToggle={() =>
               setOff((s) => {
                 const n = new Set(s);
@@ -344,30 +360,33 @@ export function Workspace() {
             submitLabel={action.label}
             fileActions={(f, o) => {
               const done = kept.get(f);
+              if (done) {
+                return (
+                  <button type="button" className="secondary small" disabled>
+                    {done === "replaced" ? "Now in your files" : "Added to your files"}
+                  </button>
+                );
+              }
               return (
-                <button
-                  type="button"
-                  className="secondary small"
-                  disabled={Boolean(done)}
-                  onClick={() => setKept(new Map(kept).set(f, keep(f, o)))}
-                >
-                  {done === "replaced" ? "Now in your files" : done === "added" ? "Added to your files" : o.inputs.length === 1 && o.files.length === 1 ? "Use this version" : "Add to your files"}
-                </button>
+                <ConfirmButton when={losesEdits(o)} confirm={LOSES_EDITS} onConfirm={() => setKept(new Map(kept).set(f, keep(f, o)))}>
+                  {o.inputs.length === 1 && o.files.length === 1 ? "Use this version" : "Add to your files"}
+                </ConfirmButton>
               );
             }}
             resultsActions={(outcomes) =>
               outcomes.filter((o) => o.files.length).length > 1 ? (
-                <button
-                  type="button"
+                <ConfirmButton
                   className="primary"
-                  onClick={() => {
+                  when={outcomes.some(losesEdits)}
+                  confirm={LOSES_EDITS}
+                  onConfirm={() => {
                     const m = new Map(kept);
                     for (const o of outcomes) for (const f of o.files) if (!m.has(f)) m.set(f, keep(f, o));
                     setKept(m);
                   }}
                 >
                   Keep all results in your files
-                </button>
+                </ConfirmButton>
               ) : null
             }
           />

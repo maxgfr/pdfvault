@@ -63,6 +63,31 @@ test("the skip link goes to the content of the page shown", async ({ page }) => 
   await expect(title).toBeVisible();
 });
 
+test("a file with edits left in the editor is not removed without asking", async ({ page }) => {
+  await page.goto("./");
+  await drop(page, [file("letter.pdf", await readFile(fixture("text-3.pdf"))), file("other.pdf", pdf("Other"))]);
+  const letter = card(page, "letter.pdf");
+  await letter.getByRole("checkbox").check();
+  await card(page, "other.pdf").getByRole("checkbox").uncheck();
+  await page.getByRole("button", { name: /^Edit/ }).first().click();
+  const order = page.getByRole("navigation", { name: "Page order" });
+  await order.getByRole("button", { name: "Delete page 3" }).click({ timeout: 90_000 });
+
+  await page.getByRole("link", { name: "Your files", exact: true }).click();
+  await expect(letter).toContainText("Being edited");
+  await letter.getByRole("button", { name: "Remove letter.pdf" }).click();
+  await expect(letter.getByRole("button", { name: "Remove, edits in progress too" })).toBeVisible();
+  await page.getByRole("button", { name: "Clear all" }).click();
+  await expect(page.getByRole("button", { name: "Clear all, edits in progress too" })).toBeVisible();
+  // The other file has nothing to lose.
+  await card(page, "other.pdf").getByRole("button", { name: "Remove other.pdf" }).click();
+  await expect(page.locator(".ws-file")).toHaveCount(1);
+
+  await page.goto("./#/edit");
+  await expect(page.getByText("Your edits are as you left them.")).toBeVisible();
+  await expect(order.getByRole("button", { name: "Go to page 3" })).toHaveCount(0);
+});
+
 test("edits are still there after a visit to another page, and closing the tab asks first", async ({ page }) => {
   const w = await watch(page);
   await openInEditor(page, "text-3.pdf");
