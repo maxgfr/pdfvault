@@ -1,8 +1,9 @@
-import { EngineError, outputName, withDefaults, type ModelPackId, type ModuleName, type Options, type Tool } from "@pdfvault/engine";
+import { EngineError, outputName, pdfMarks, withDefaults, type ModelPackId, type ModuleName, type Options, type Tool } from "@pdfvault/engine";
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { FieldInput, visible } from "./fields.tsx";
 import { Icon } from "./icons.tsx";
 import { ModelPrompt } from "./model-prompt.tsx";
+import { distinctNames, explain, lost } from "./messages.ts";
 import { Report, bytes } from "./reports.tsx";
 import { runJob, warmUp, zipFiles } from "./runner.ts";
 import { storeFailure, vault } from "./vault.ts";
@@ -27,6 +28,8 @@ export interface Outcome {
   inputs: string[];
   files: Produced[];
   report: unknown;
+  /** What the files had and the result does not. */
+  lost?: string[];
   error?: { code: string; message: string };
 }
 
@@ -97,6 +100,27 @@ function jobsOf(g: Group): InFile[][] {
 const HEAVY = { render: ["render"], ocr: ["render", "ocr"], office: ["office"] } as const satisfies Record<NonNullable<Tool["heavy"]>, readonly ModuleName[]>;
 const heavyOf = (t: Tool): readonly ModuleName[] => (t.heavy ? HEAVY[t.heavy] : []);
 
+/** A job over several PDFs takes one password: open each protected one with its own first. */
+async function opened(job: InFile[], password: string | undefined, signal: AbortSignal): Promise<Uint8Array[]> {
+  if (job.length < 2) return job.map((f) => f.bytes);
+  const out: Uint8Array[] = [];
+  for (const f of job) {
+    const own = f.password ?? password;
+    if (!own || !pdfMarks(f.bytes).protectedBy) {
+      out.push(f.bytes);
+      continue;
+    }
+    try {
+      out.push((await runJob("decrypt", [f.bytes], { password: own }, [], () => {}, signal)).files[0]!.bytes);
+    } catch (e) {
+      if (signal.aborted) throw e;
+      const { code, message } = explain(e, f.bytes);
+      throw new EngineError(code as EngineError["code"], `${f.name}: ${message}`);
+    }
+  }
+  return out;
+}
+
 interface Props {
   groups: Group[];
   /** Whether the inputs are complete; `hint` says what is missing. */
@@ -120,8 +144,10 @@ export function ActionPanel({ groups, ready, hint, submitLabel, fileActions, res
   const [outcomes, setOutcomes] = useState<Outcome[]>([]);
   const [needsPassword, setNeedsPassword] = useState(false);
   const [needsModel, setNeedsModel] = useState<ModelPackId | null>(null);
-  const [saved, setSaved] = useState<Set<string>>(() => new Set());
-  const [notSaved, setNotSaved] = useState<Record<string, string>>({});
+  // By file, not by name: two results can share theirs.
+  const [saved, setSaved] = useState<Set<Produced>>(() => new Set());
+  const [notSaved, setNotSaved] = useState<Map<Produced, string>>(() => new Map());
+  const [zipError, setZipError] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   const unlocked = useSyncExternalStore((fn) => vault.subscribe(fn), () => vault.unlocked);
   const formId = useId();
@@ -155,17 +181,20 @@ export function ActionPanel({ groups, ready, hint, submitLabel, fileActions, res
     setRunning(true);
     setOutcomes([]);
     setSaved(new Set());
+    setNotSaved(new Map());
+    setZipError(null);
     setNeedsPassword(false);
     setNeedsModel(null);
     const results: Outcome[] = [];
     for (const [n, { tool, job }] of all.entries()) {
       const label = job.map((f) => f.name).join(" + ");
       const o = optionsOf(tool);
-      const password = job.find((f) => f.password)?.password ?? o.password;
+      const typed = o.password === undefined ? undefined : String(o.password);
+      const password = job.find((f) => f.password)?.password ?? typed;
       try {
         const r = await runJob(
           tool.id,
-          job.map((f) => f.bytes),
+          await opened(job, typed, abort.current.signal),
           { ...o, password },
           [...heavyOf(tool)],
           (l, fraction) => setProgress({ label: all.length > 1 ? `${label} — ${l}` : l, fraction: fraction ?? (all.length > 1 ? n / all.length : null) }),
@@ -177,6 +206,7 @@ export function ActionPanel({ groups, ready, hint, submitLabel, fileActions, res
           inputs: job.map((f) => f.key),
           report: r.report,
           files: r.files.map((f) => ({ name: outputName(job[0]!.name, f), bytes: f.bytes })),
+          lost: lost(tool.id, job, r.files),
         });
       } catch (e) {
         const err = e instanceof EngineError ? e : new EngineError("internal", String(e));
@@ -187,8 +217,10 @@ export function ActionPanel({ groups, ready, hint, submitLabel, fileActions, res
           results.length = 0;
           break;
         }
-        if (err.code === "password_required" || err.code === "wrong_password") setNeedsPassword(true);
-        results.push({ toolId: tool.id, input: label, inputs: job.map((f) => f.key), files: [], report: null, error: { code: err.code, message: err.message } });
+        // Over several files the message already names the one at fault.
+        const error = job.length > 1 && err.code !== "password_required" ? { code: err.code, message: err.message } : explain(err, job[0]!.bytes);
+        if (error.code === "password_required" || error.code === "wrong_password") setNeedsPassword(true);
+        results.push({ toolId: tool.id, input: label, inputs: job.map((f) => f.key), files: [], report: null, error });
       }
       setOutcomes([...results]);
     }
@@ -297,9 +329,25 @@ export function ActionPanel({ groups, ready, hint, submitLabel, fileActions, res
           {allFiles.length > 1 || resultsActions ? (
             <div className="results-bar">
               {allFiles.length > 1 ? (
-                <button type="button" className="secondary" onClick={async () => download(zipName, await zipFiles(allFiles))}>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    setZipError(null);
+                    const names = distinctNames(allFiles.map((f) => f.name));
+                    void zipFiles(allFiles.map((f, i) => ({ name: names[i]!, bytes: f.bytes }))).then(
+                      (zip) => download(zipName, zip),
+                      (e: unknown) => setZipError(`The ZIP could not be made: ${explain(e).message}. Download the files one by one.`),
+                    );
+                  }}
+                >
                   <Icon name="download" /> Download all as ZIP
                 </button>
+              ) : null}
+              {zipError ? (
+                <p className="error-text" role="alert">
+                  {zipError}
+                </p>
               ) : null}
               {!running ? resultsActions?.(outcomes) : null}
             </div>
@@ -308,10 +356,15 @@ export function ActionPanel({ groups, ready, hint, submitLabel, fileActions, res
             <div key={`${o.input}-${i}`} className="outcome" data-error={Boolean(o.error)}>
               {outcomes.length > 1 ? <h3>{o.input}</h3> : null}
               {o.error ? <p className="error-text">{o.error.message}</p> : null}
+              {o.lost?.map((l) => (
+                <p key={l} className="caution">
+                  {l}
+                </p>
+              ))}
               {o.files.length ? (
                 <ul className="files out">
-                  {o.files.map((f) => (
-                    <li key={f.name}>
+                  {o.files.map((f, j) => (
+                    <li key={j}>
                       <span className="name">{f.name}</span>
                       <span className="size">{bytes(f.bytes.length)}</span>
                       <button
@@ -329,27 +382,27 @@ export function ActionPanel({ groups, ready, hint, submitLabel, fileActions, res
                         <button
                           type="button"
                           className="secondary small"
-                          disabled={saved.has(f.name)}
+                          disabled={saved.has(f)}
                           onClick={() =>
                             void vault.add(f.name, f.name.split(".").pop() ?? "", f.bytes).then(
                               () => {
-                                setSaved((s) => new Set(s).add(f.name));
+                                setSaved((s) => new Set(s).add(f));
                                 setNotSaved((m) => {
-                                  const next = { ...m };
-                                  delete next[f.name];
+                                  const next = new Map(m);
+                                  next.delete(f);
                                   return next;
                                 });
                               },
-                              (e: unknown) => setNotSaved((m) => ({ ...m, [f.name]: storeFailure(e) })),
+                              (e: unknown) => setNotSaved((m) => new Map(m).set(f, storeFailure(e))),
                             )
                           }
                         >
-                          <Icon name="lock" /> {saved.has(f.name) ? "Saved" : "Save to vault"}
+                          <Icon name="lock" /> {saved.has(f) ? "Saved" : "Save to vault"}
                         </button>
                       ) : null}
-                      {notSaved[f.name] ? (
+                      {notSaved.has(f) ? (
                         <span className="error-text" role="alert">
-                          {notSaved[f.name]}
+                          {notSaved.get(f)}
                         </span>
                       ) : null}
                       {fileActions?.(f, o)}

@@ -2,9 +2,13 @@
 // a reload empties it. Pages subscribe to it so files survive moving between
 // the home page, the editor and back.
 
-import { EngineError } from "@pdfvault/engine";
+import { EngineError, pdfMarks } from "@pdfvault/engine";
 import { useSyncExternalStore } from "react";
+import { explain, foreignProtection } from "./messages.ts";
+import { isPdf } from "./pdf.ts";
 import { coreReport, runJob } from "./runner.ts";
+
+export { isPdf };
 
 export type Kind = "pdf" | "image" | "office" | "unsupported";
 
@@ -18,18 +22,20 @@ export interface WorkFile {
   pages?: number;
   /** The PDF needs a password to open. */
   locked?: boolean;
+  /** It carries a digital signature, which any change breaks. */
+  signed?: boolean;
   password?: string;
   /** Object URL of a preview: the image itself, or page 1 of a PDF. */
   thumb?: string;
-  /** The file this one replaced, for "Restore original". */
+  /** The file you opened, when this one is made from it, for "Restore original". */
   previous?: WorkFile;
+  /** The changed version "Restore original" put aside. */
+  next?: WorkFile;
   /** Produced here and not downloaded or saved yet. */
   unsaved?: boolean;
 }
 
 const has = (b: Uint8Array, at: number, ascii: string) => [...ascii].every((c, i) => b[at + i] === c.charCodeAt(0));
-
-export const isPdf = (b: Uint8Array) => new TextDecoder().decode(b.subarray(0, 1024)).includes("%PDF-");
 
 /** A zip: what a .docx, .xlsx or .pptx is (the office module checks the parts). */
 export const isZip = (b: Uint8Array) => has(b, 0, "PK\x03\x04");
@@ -132,8 +138,11 @@ class Workspace {
   }
 
   /** Add files, in order; previews and page counts arrive in the background. */
-  add(items: { name: string; bytes: Uint8Array; unsaved?: boolean; password?: string }[]): WorkFile[] {
-    const added = items.map((i) => ({ ...this.#make(i.name, i.bytes, i.unsaved), password: i.password || undefined }));
+  add(items: { name: string; bytes: Uint8Array; unsaved?: boolean; password?: string; problem?: string }[]): WorkFile[] {
+    const added = items.map((i): WorkFile => {
+      const f = { ...this.#make(i.name, i.bytes, i.unsaved), password: i.password || undefined };
+      return i.problem ? { ...f, kind: "unsupported", problem: i.problem } : f;
+    });
     this.#set([...this.#files, ...added]);
     for (const f of added) this.#inspect(f);
     return added;
@@ -143,6 +152,11 @@ class Workspace {
     const { kind, problem } = classify(name, bytes);
     const f: WorkFile = { key: crypto.randomUUID(), name, bytes, kind, problem, unsaved };
     if (kind === "image") f.thumb = URL.createObjectURL(new Blob([bytes as BlobPart]));
+    if (kind === "pdf") {
+      const { signed, cut } = pdfMarks(bytes);
+      f.signed = signed;
+      f.problem = foreignProtection(bytes) ?? (cut ? "The end of this PDF is missing, as after an interrupted download: pages may be missing too." : undefined);
+    }
     return f;
   }
 
@@ -167,12 +181,13 @@ class Workspace {
     this.#set(next);
   }
 
-  /** Put a result in place of `key`, keeping the old file one step back. */
+  /** Put a result in place of `key`, keeping the file it was first made from. */
   replace(key: string, name: string, bytes: Uint8Array): WorkFile | undefined {
     const old = this.get(key);
     if (!old) return undefined;
-    const next = { ...this.#make(name, bytes, true), key: old.key, previous: { ...old, previous: undefined } };
-    if (old.previous) release(old.previous);
+    const next = { ...this.#make(name, bytes, true), key: old.key, previous: old.previous ?? { ...old, next: undefined } };
+    if (old.previous && old.thumb) URL.revokeObjectURL(old.thumb);
+    if (old.next) release(old.next);
     this.#set(this.#files.map((f) => (f.key === key ? next : f)));
     this.#inspect(next);
     return next;
@@ -181,8 +196,19 @@ class Workspace {
   restore(key: string) {
     const cur = this.get(key);
     if (!cur?.previous) return;
-    if (cur.thumb && cur.thumb !== cur.previous.thumb) URL.revokeObjectURL(cur.thumb);
-    this.#set(this.#files.map((f) => (f.key === key ? { ...cur.previous!, key } : f)));
+    this.#set(this.#files.map((f) => (f.key === key ? { ...cur.previous!, key, next: { ...cur, previous: undefined } } : f)));
+  }
+
+  /** Take "Restore original" back. */
+  redo(key: string) {
+    const cur = this.get(key);
+    if (!cur?.next) return;
+    this.#set(this.#files.map((f) => (f.key === key ? { ...cur.next!, key, previous: { ...cur, next: undefined } } : f)));
+  }
+
+  /** Whether something made here is in no file of yours yet. */
+  get unsaved(): boolean {
+    return this.#files.some((f) => f.unsaved || f.next?.unsaved);
   }
 
   saved(key: string) {
@@ -241,7 +267,7 @@ class Workspace {
         this.#update(f.key, { locked: true });
         return false;
       }
-      if (e instanceof EngineError && e.code === "invalid_pdf") this.#update(f.key, { problem: `This PDF looks damaged: ${e.message}. Try Repair PDF.` });
+      if (e instanceof EngineError && e.code === "invalid_pdf") this.#update(f.key, { problem: explain(e, f.bytes).message });
       return true;
     }
   }
@@ -249,7 +275,7 @@ class Workspace {
 
 function release(f: WorkFile) {
   if (f.thumb) URL.revokeObjectURL(f.thumb);
-  if (f.previous?.thumb && f.previous.thumb !== f.thumb) URL.revokeObjectURL(f.previous.thumb);
+  for (const other of [f.previous, f.next]) if (other?.thumb && other.thumb !== f.thumb) URL.revokeObjectURL(other.thumb);
 }
 
 export const workspace = new Workspace();
@@ -268,12 +294,14 @@ export async function filesFromDrop(dt: DataTransfer): Promise<File[]> {
   const out: File[] = [];
   const walk = async (entry: FileSystemEntry, depth: number): Promise<void> => {
     if (entry.isFile) {
-      out.push(await new Promise<File>((res, rej) => (entry as FileSystemFileEntry).file(res, rej)));
+      // One that cannot be opened (moved since, no permission) must not lose the rest of the folder.
+      const file = await new Promise<File>((res, rej) => (entry as FileSystemFileEntry).file(res, rej)).catch(() => null);
+      if (file) out.push(file);
     } else if (entry.isDirectory && depth < 8) {
       const reader = (entry as FileSystemDirectoryEntry).createReader();
       // readEntries returns at most 100 entries per call.
       for (;;) {
-        const batch = await new Promise<FileSystemEntry[]>((res, rej) => reader.readEntries(res, rej));
+        const batch = await new Promise<FileSystemEntry[]>((res, rej) => reader.readEntries(res, rej)).catch(() => []);
         if (!batch.length) break;
         for (const e of batch.sort((a, b) => a.name.localeCompare(b.name))) {
           if (!e.name.startsWith(".")) await walk(e, depth + 1);
@@ -285,11 +313,17 @@ export async function filesFromDrop(dt: DataTransfer): Promise<File[]> {
   return out;
 }
 
-export async function readFiles(list: Iterable<File>): Promise<{ name: string; bytes: Uint8Array }[]> {
+/** Read the files; one that cannot be read comes back with the reason, next to the others. */
+export async function readFiles(list: Iterable<File>): Promise<{ name: string; bytes: Uint8Array; problem?: string }[]> {
   return Promise.all(
     [...list].map(async (f) => {
       const name = f.name || "pasted";
-      const bytes = new Uint8Array(await f.arrayBuffer());
+      let bytes: Uint8Array;
+      try {
+        bytes = new Uint8Array(await f.arrayBuffer());
+      } catch {
+        return { name, bytes: new Uint8Array(), problem: "This file could not be read. It may have moved, be too large for this browser, or still be in the cloud: open it once on this device, then add it again." };
+      }
       // HEIC (Safari) and AVIF become JPEG where this browser decodes them.
       const jpeg = isoPhoto(bytes) ? await redrawAsJpeg(f) : null;
       return jpeg ? { name: name.replace(/(\.[^.]*)?$/, ".jpg"), bytes: jpeg } : { name, bytes };

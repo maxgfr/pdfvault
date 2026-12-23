@@ -1,10 +1,11 @@
-import { EngineError } from "@pdfvault/engine";
 import { useEffect, useId, useRef, useState } from "react";
 import { Icon } from "./icons.tsx";
+import { explain } from "./messages.ts";
+import { isPdf } from "./pdf.ts";
 import { bytes } from "./reports.tsx";
 import { runJob, warmUp } from "./runner.ts";
 import { Drop, type InFile } from "./tool-page.tsx";
-import { workspace } from "./workspace.ts";
+import { readFiles, workspace } from "./workspace.ts";
 
 interface Page {
   url: string;
@@ -13,7 +14,6 @@ interface Page {
 }
 
 const ZOOMS = [50, 75, 100, 125, 150, 200];
-const isPdf = (b: Uint8Array) => new TextDecoder().decode(b.subarray(0, 1024)).includes("%PDF-");
 
 /** Read-only viewer: pages are rasterized by the wasm renderer, like every other tool, so nothing leaves the tab. */
 export function ViewerPage() {
@@ -67,7 +67,7 @@ export function ViewerPage() {
       const meta = (r.report as { pages: { width: number; height: number }[] }).pages;
       setPages(r.files.map((f, i) => ({ url: URL.createObjectURL(new Blob([f.bytes as BlobPart], { type: "image/jpeg" })), ...meta[i]! })));
     } catch (e) {
-      const err = e instanceof EngineError ? e : new EngineError("internal", String(e));
+      const err = explain(e, file.bytes);
       if (err.message === "cancelled") return;
       if (err.code === "password_required" || err.code === "wrong_password") setNeedsPassword(true);
       if (err.code !== "password_required") setError(err.message);
@@ -76,12 +76,12 @@ export function ViewerPage() {
   };
 
   const dropAnywhere = async (list: FileList) => {
-    const f = list[0];
+    const [f] = await readFiles([...list].slice(0, 1));
     if (!f) return;
-    const b = new Uint8Array(await f.arrayBuffer());
-    if (!isPdf(b)) return setError(`${f.name} is not a PDF.`);
+    if (f.problem) return setError(`${f.name}: ${f.problem}`);
+    if (!isPdf(f.bytes)) return setError(`${f.name} is not a PDF.`);
     setPassword("");
-    void open({ key: crypto.randomUUID(), name: f.name, bytes: b });
+    void open({ key: crypto.randomUUID(), name: f.name, bytes: f.bytes });
   };
 
   return (

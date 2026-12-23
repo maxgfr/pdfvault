@@ -1,7 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { ActionPanel, download, type Outcome, type Produced } from "./action-panel.tsx";
 import { moreActions, quickActions, type WorkAction } from "./actions.ts";
+import { ConfirmButton } from "./confirm-button.tsx";
 import { Icon } from "./icons.tsx";
+import { foreignProtection } from "./messages.ts";
 import { bytes } from "./reports.tsx";
 import { VaultPicker } from "./tool-page.tsx";
 import { filesFromDrop, readFiles, useWorkspace, workspace, type WorkFile } from "./workspace.ts";
@@ -135,9 +137,14 @@ function FileCard({ f, i, count, selected, onToggle }: { f: WorkFile; i: number;
             </span>
           ) : null}
           {f.previous ? <span className="badge">Changed</span> : null}
+          {f.signed ? (
+            <span className="badge" title="Digitally signed: a copy made here no longer carries a valid signature">
+              Signed
+            </span>
+          ) : null}
         </span>
         {f.problem ? <span className="ws-problem">{f.problem}</span> : null}
-        {f.locked ? <Unlock file={f} /> : null}
+        {f.locked && !foreignProtection(f.bytes) ? <Unlock file={f} /> : null}
       </div>
       <div className="ws-tools">
         {readable ? (
@@ -148,6 +155,10 @@ function FileCard({ f, i, count, selected, onToggle }: { f: WorkFile; i: number;
         {f.previous ? (
           <button type="button" className="link small-link" onClick={() => workspace.restore(f.key)}>
             Restore original
+          </button>
+        ) : f.next ? (
+          <button type="button" className="link small-link" onClick={() => workspace.redo(f.key)}>
+            Back to the changed version
           </button>
         ) : null}
         {f.unsaved ? (
@@ -173,9 +184,15 @@ function FileCard({ f, i, count, selected, onToggle }: { f: WorkFile; i: number;
             </button>
           </>
         ) : null}
-        <button type="button" className="icon" onClick={() => workspace.remove(f.key)} aria-label={`Remove ${f.name}`}>
+        <ConfirmButton
+          className="icon"
+          when={Boolean(f.unsaved || f.next?.unsaved)}
+          confirm="Remove, not downloaded"
+          onConfirm={() => workspace.remove(f.key)}
+          aria-label={`Remove ${f.name}`}
+        >
           <Icon name="x" />
-        </button>
+        </ConfirmButton>
       </div>
     </li>
   );
@@ -195,7 +212,8 @@ export function Workspace() {
   const files = useWorkspace();
   const [off, setOff] = useState<Set<string>>(() => new Set());
   const [actionId, setActionId] = useState<string | null>(null);
-  const [kept, setKept] = useState<Map<string, "replaced" | "added">>(() => new Map());
+  // By file, not by name: two files dropped from two folders can share theirs.
+  const [kept, setKept] = useState<Map<Produced, "replaced" | "added">>(() => new Map());
   const input = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const sel = files.filter((f) => !off.has(f.key) && f.kind !== "unsupported" && !f.locked);
@@ -204,14 +222,6 @@ export function Workspace() {
   const all = [...quick, ...more.flatMap((c) => c.actions)];
   const action = all.find((a) => a.id === actionId) ?? null;
   const total = files.reduce((n, f) => n + f.bytes.length, 0);
-  const unsaved = files.some((f) => f.unsaved);
-
-  useEffect(() => {
-    if (!unsaved) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    addEventListener("beforeunload", warn);
-    return () => removeEventListener("beforeunload", warn);
-  }, [unsaved]);
 
   const choose = (a: WorkAction) => {
     if ("route" in a.plan) {
@@ -237,16 +247,17 @@ export function Workspace() {
           <button type="button" className="secondary small" onClick={() => input.current?.click()}>
             <Icon name="plus" /> Add files
           </button>
-          <button
-            type="button"
+          <ConfirmButton
             className="link small-link"
-            onClick={() => {
+            when={workspace.unsaved}
+            confirm="Clear all, results not downloaded too"
+            onConfirm={() => {
               workspace.clear();
               setActionId(null);
             }}
           >
             Clear all
-          </button>
+          </ConfirmButton>
           <input
             ref={input}
             type="file"
@@ -332,13 +343,13 @@ export function Workspace() {
             hint="Select at least one file."
             submitLabel={action.label}
             fileActions={(f, o) => {
-              const done = kept.get(`${o.input}/${f.name}`);
+              const done = kept.get(f);
               return (
                 <button
                   type="button"
                   className="secondary small"
                   disabled={Boolean(done)}
-                  onClick={() => setKept((m) => new Map(m).set(`${o.input}/${f.name}`, keep(f, o)))}
+                  onClick={() => setKept(new Map(kept).set(f, keep(f, o)))}
                 >
                   {done === "replaced" ? "Now in your files" : done === "added" ? "Added to your files" : o.inputs.length === 1 && o.files.length === 1 ? "Use this version" : "Add to your files"}
                 </button>
@@ -351,7 +362,7 @@ export function Workspace() {
                   className="primary"
                   onClick={() => {
                     const m = new Map(kept);
-                    for (const o of outcomes) for (const f of o.files) if (!m.has(`${o.input}/${f.name}`)) m.set(`${o.input}/${f.name}`, keep(f, o));
+                    for (const o of outcomes) for (const f of o.files) if (!m.has(f)) m.set(f, keep(f, o));
                     setKept(m);
                   }}
                 >

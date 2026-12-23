@@ -1,11 +1,11 @@
 import type { Tool } from "@pdfvault/engine";
 import { useId, useRef, useState, useSyncExternalStore } from "react";
-import { ActionPanel, type InFile } from "./action-panel.tsx";
+import { ActionPanel, type InFile, type Produced } from "./action-panel.tsx";
 import { CropPreview } from "./crop-box.tsx";
 import { Icon } from "./icons.tsx";
 import { bytes } from "./reports.tsx";
 import { vault, type VaultFile } from "./vault.ts";
-import { isImage, isPdf, isZip, workspace } from "./workspace.ts";
+import { classify, isImage, isPdf, isZip, readFiles, workspace } from "./workspace.ts";
 
 export { download, type InFile } from "./action-panel.tsx";
 
@@ -96,11 +96,19 @@ export function Drop({
   const id = useId();
   const take = async (list: FileList | null) => {
     if (!list?.length) return;
-    const read = await Promise.all(
-      [...list].map(async (f) => ({ key: crypto.randomUUID(), name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })),
+    const read = (await readFiles(list)).map((f) => ({ ...f, key: crypto.randomUUID() }));
+    const wrong = read.filter((f) => f.problem || !fits(kind, f.bytes));
+    setProblem(
+      wrong.length
+        ? wrong
+            .map((f) => {
+              // A photo or a legacy document: what to do, rather than what it is not.
+              const known = f.problem ?? (kind === "text" ? undefined : classify(f.name, f.bytes).problem);
+              return known ? `${f.name}: ${known}` : `${f.name} is not ${kindName[kind]}.`;
+            })
+            .join(" ")
+        : null,
     );
-    const wrong = read.filter((f) => !fits(kind, f.bytes));
-    setProblem(wrong.length ? `${wrong.map((f) => f.name).join(", ")} ${wrong.length > 1 ? "are" : "is"} not ${kindName[kind]}.` : null);
     const ok = read.filter((f) => !wrong.includes(f));
     if (ok.length) onFiles(multiple ? ok : ok.slice(0, 1));
   };
@@ -221,7 +229,7 @@ export function VaultPicker({ onPick }: { onPick: (f: InFile) => void }) {
 export function ToolPage({ tool }: { tool: Tool }) {
   const layout = slots(tool);
   const [inputs, setInputs] = useState<InFile[][]>(() => layout.map(() => []));
-  const [kept, setKept] = useState<Set<string>>(() => new Set());
+  const [kept, setKept] = useState<Set<Produced>>(() => new Set());
 
   const setSlot = (i: number, fn: (f: InFile[]) => InFile[]) => setInputs((all) => all.map((s, j) => (j === i ? fn(s) : s)));
   const ready =
@@ -273,13 +281,13 @@ export function ToolPage({ tool }: { tool: Tool }) {
           <button
             type="button"
             className="secondary small"
-            disabled={kept.has(f.name)}
+            disabled={kept.has(f)}
             onClick={() => {
               workspace.add([{ name: f.name, bytes: f.bytes, unsaved: true }]);
-              setKept((s) => new Set(s).add(f.name));
+              setKept((s) => new Set(s).add(f));
             }}
           >
-            <Icon name="plus" /> {kept.has(f.name) ? "In your files" : "Keep working on it"}
+            <Icon name="plus" /> {kept.has(f) ? "In your files" : "Keep working on it"}
           </button>
         )}
       />
