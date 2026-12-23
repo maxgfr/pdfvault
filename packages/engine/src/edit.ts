@@ -185,7 +185,7 @@ export interface EditReport {
   objects: number;
   /** Rewritten paragraphs now reaching lower than before (nothing below moves). */
   overflow: number;
-  /** Pages with redactions (1-based), and those that had to become images. */
+  /** Pages of the output with redactions (1-based), and those that had to become images. */
   redactedPages: number[];
   flattenedPages: number[];
 }

@@ -836,11 +836,13 @@ export const tools: Tool[] = [
         bytes = (await engine.core("arrange", [bytes], { order: order.map((p) => ({ page: p.page, rotate: p.rotate ?? 0 })) })).files[0]!.bytes;
       }
       const { flatten: _, ...rest } = edited.report;
+      // Where these pages (1-based) are in the output: moved, repeated or left out.
+      const placed = (pages: number[]) => (order ? order.flatMap((p, i) => (pages.includes(p.page + 1) ? [i + 1] : [])) : pages);
       const report: EditReport = {
         ...rest,
         pages: order?.length ?? edited.report.pages,
-        redactedPages: boxes.map((b) => b.page + 1),
-        flattenedPages,
+        redactedPages: placed(boxes.map((b) => b.page + 1)),
+        flattenedPages: placed(flattenedPages),
       };
       return { files: [{ suffix: "edited", ext: "pdf", bytes }], report };
     },

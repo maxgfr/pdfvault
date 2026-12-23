@@ -53,6 +53,22 @@ test("a password a PDF cannot hold is refused for what it is, not as a damaged f
   await expect(run).rejects.toMatchObject({ code: "invalid_option", message: expect.stringContaining("choose another password") });
 });
 
+test("redacted pages are named where they are in the output", async () => {
+  const fake = {
+    core: async (op: string) => ({
+      files: [{ suffix: "", ext: "pdf", bytes: new Uint8Array() }],
+      report: op === "edit" ? { pages: 4, redactedPages: [1, 3], flatten: [] } : { fonts: [], wanted: [] },
+    }),
+    render: async () => ({ files: [{ suffix: "", ext: "pdf", bytes: new Uint8Array() }], report: { flattenedPages: [3] } }),
+  } as unknown as Engine;
+  const box = (page: number) => ({ type: "redact", page, x: 0, y: 0, w: 9, h: 9 });
+  const report = async (order?: number[]) =>
+    (await toolById.get("edit")!.run(fake, [new Uint8Array()], { ops: JSON.stringify({ items: [box(0), box(2)], order: order?.map((page) => ({ page })) }) })).report;
+  expect(await report()).toMatchObject({ redactedPages: [1, 3], flattenedPages: [3] });
+  // Page 3 first and again last, page 1 left out.
+  expect(await report([2, 1, 3, 2])).toMatchObject({ pages: 4, redactedPages: [1, 4], flattenedPages: [1, 4] });
+});
+
 test("the default date of a header is the user's day, not the one in Greenwich", async () => {
   const before = process.env.TZ;
   process.env.TZ = "Pacific/Kiritimati";
