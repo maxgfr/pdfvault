@@ -2,12 +2,13 @@ name: Release
 
 # Conventional-Commit releases once CI is green on main.
 #   release   builds the wasm once, runs semantic-release (feat → minor,
-#             fix → patch, ! → major): GitHub release, and npm when the
+#             fix → patch, ! → major): a draft GitHub release, and npm when the
 #             repository variable NPM_PUBLISH is "true" (trusted publishing,
 #             no token stored here).
 #   binaries  compiles the standalone CLI per OS from that same wasm, macOS
 #             ones on macOS where they are re-signed, attests and attaches them.
-#   checksums writes SHA256SUMS for the attached binaries.
+#   checksums writes SHA256SUMS for the attached binaries, then publishes the
+#             release as latest once every file is there.
 # maxgfr/homebrew-tap picks the binaries up from the release.
 
 on:
@@ -147,3 +148,17 @@ jobs:
           cat sums-*.txt | sort -k2 > SHA256SUMS
           cat SHA256SUMS
           gh release upload "$TAG" SHA256SUMS --clobber
+      # semantic-release left the release as a draft: "latest" is the previous version until this
+      # step. After a failed or cancelled build, "Re-run failed jobs" on this run finishes the
+      # release ("Re-run all jobs" does not: its tag exists, so semantic-release finds nothing to
+      # do). A version older than the current latest is published without taking its place.
+      - name: Publish the release once every file is there
+        run: |
+          uploaded=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')
+          for file in pdfvault-{macos,linux}-{arm64,x64} pdfvault-windows-{arm64,x64}.exe SHA256SUMS; do
+            grep -qxF -- "$file" <<< "$uploaded" || { echo "::error::$TAG is not complete: $file is missing"; exit 1; }
+          done
+          current=$(gh release view --json tagName --jq .tagName)
+          latest=false
+          [ "$(printf '%s\n' "$current" "$TAG" | sort -V | tail -n 1)" != "$TAG" ] || latest=true
+          gh release edit "$TAG" --draft=false --latest="$latest"
