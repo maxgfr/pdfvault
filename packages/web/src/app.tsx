@@ -1,5 +1,5 @@
 import { toolById } from "@pdfvault/engine";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { About } from "./about.tsx";
 import { EditorPage } from "./editor/editor-page.tsx";
 import { Home } from "./home.tsx";
@@ -43,6 +43,7 @@ export function App() {
   const { offlineReady } = useOffline();
   const files = useWorkspace();
   const newVersion = useUpdate();
+  const main = useRef<HTMLElement>(null);
   useEffect(() => {
     const titles: Record<string, string> = { vault: "Vault", view: "PDF viewer", edit: "Edit PDF", scan: "Scan documents", privacy: "Privacy" };
     document.title = tool ? `${tool.title} · pdfvault` : titles[route] ? `${titles[route]} · pdfvault` : "pdfvault: private PDF tools";
@@ -50,7 +51,15 @@ export function App() {
 
   return (
     <>
-      <a className="skip" href="#main">
+      <a
+        className="skip"
+        href="#main"
+        onClick={(e) => {
+          // The address after # is the page shown: following the link would leave it.
+          e.preventDefault();
+          main.current?.focus();
+        }}
+      >
         Skip to content
       </a>
       <header className="top">
@@ -76,7 +85,7 @@ export function App() {
           </a>
         </nav>
       </header>
-      <main id="main" tabIndex={-1}>
+      <main id="main" ref={main} tabIndex={-1}>
         {tool ? (
           <ToolPage key={tool.id} tool={tool} />
         ) : route === "edit" ? (

@@ -53,6 +53,16 @@ async function createVault(page: Page) {
   await expect(page.getByRole("button", { name: "Lock now" })).toBeVisible({ timeout: 30_000 });
 }
 
+test("the skip link goes to the content of the page shown", async ({ page }) => {
+  await page.goto("./#/privacy");
+  const title = page.getByRole("heading", { level: 1, name: "How pdfvault keeps files private" });
+  await expect(title).toBeVisible();
+  await page.getByRole("link", { name: "Skip to content" }).press("Enter");
+  await expect(page.locator("main")).toBeFocused();
+  await expect(page).toHaveURL(/#\/privacy$/);
+  await expect(title).toBeVisible();
+});
+
 test("edits are still there after a visit to another page, and closing the tab asks first", async ({ page }) => {
   const w = await watch(page);
   await openInEditor(page, "text-3.pdf");
