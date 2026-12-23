@@ -204,6 +204,8 @@ pub fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         let method: u16 = if stored { 0 } else { 8 };
         let crc = crc32fast::hash(data);
         let offset = out.len() as u32;
+        // Bit 11: the name is UTF-8. Without it "Relevé.pdf" is read in an old code page.
+        let flags: u16 = if name.is_ascii() { 0 } else { 0x0800 };
         let header = |sig: u32, central: bool| {
             let mut h = vec![];
             h.extend(sig.to_le_bytes());
@@ -211,7 +213,7 @@ pub fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
                 h.extend(20u16.to_le_bytes());
             }
             h.extend(20u16.to_le_bytes());
-            h.extend(0u16.to_le_bytes());
+            h.extend(flags.to_le_bytes());
             h.extend(method.to_le_bytes());
             h.extend(time.to_le_bytes());
             h.extend(date.to_le_bytes());
@@ -298,6 +300,16 @@ mod tests {
             ("a/b.txt".into(), b"hello".to_vec()),
         ]);
         assert_eq!(central_names(&z), ["mimetype", "a/b.txt"]);
+    }
+
+    #[test]
+    fn names_that_are_not_ascii_are_marked_as_utf8() {
+        let flags = |name: &str| {
+            let z = zip(&[(name.into(), b"x".to_vec())]);
+            u16::from_le_bytes([z[6], z[7]])
+        };
+        assert_eq!(flags("report.pdf"), 0);
+        assert_eq!(flags("Relevé.pdf"), 0x0800);
     }
 
     #[test]
