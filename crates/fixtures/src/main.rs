@@ -20,6 +20,7 @@ fn main() {
         ("lineart.pdf", f::lineart_pdf()),
         ("outlined.pdf", f::outlined_pdf()),
         ("form.pdf", f::form_pdf()),
+        ("traces.pdf", f::traces_pdf()),
         ("corrupt.pdf", f::corrupt_pdf()),
         (
             "locked.pdf",

@@ -33,6 +33,7 @@ pub mod stamp;
 mod std14;
 pub mod textedit;
 pub mod textlayer;
+pub mod traces;
 #[cfg(feature = "typeset")]
 pub mod typeset;
 

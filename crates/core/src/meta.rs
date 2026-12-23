@@ -6,25 +6,39 @@ use lopdf::{Dictionary, Document, Object, StringFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Decode a PDF text string: UTF-16BE with BOM, UTF-8 with BOM, else PDFDocEncoding
-/// (treated as Latin-1, which matches it for printable characters).
+/// What PDFDocEncoding has at 0x80..=0x9E, where Latin-1 has control characters.
+const PDF_DOC: [char; 31] = [
+    '•', '†', '‡', '…', '—', '–', 'ƒ', '⁄', '‹', '›', '−', '‰', '„', '“', '”', '‘', '’', '‚', '™',
+    'ﬁ', 'ﬂ', 'Ł', 'Œ', 'Š', 'Ÿ', 'Ž', 'ı', 'ł', 'œ', 'š', 'ž',
+];
+
+/// Decode a PDF text string: UTF-16 with BOM, UTF-8 with BOM, else PDFDocEncoding.
 pub fn decode_text(obj: &Object) -> Option<String> {
     let Object::String(b, _) = obj else {
         return None;
     };
-    if b.starts_with(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = b[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_be_bytes(*c))
-            .collect();
+    // Big-endian by the standard; some producers write the other order.
+    if b.starts_with(&[0xFE, 0xFF]) || b.starts_with(&[0xFF, 0xFE]) {
+        let read = if b[0] == 0xFE {
+            u16::from_be_bytes
+        } else {
+            u16::from_le_bytes
+        };
+        let units: Vec<u16> = b[2..].as_chunks::<2>().0.iter().map(|c| read(*c)).collect();
         return Some(String::from_utf16_lossy(&units));
     }
     if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Some(String::from_utf8_lossy(&b[3..]).into_owned());
     }
-    Some(b.iter().map(|&c| c as char).collect())
+    Some(
+        b.iter()
+            .map(|&c| match c {
+                0x80..=0x9E => PDF_DOC[c as usize - 0x80],
+                0xA0 => '€',
+                _ => c as char,
+            })
+            .collect(),
+    )
 }
 
 /// Encode a text string: plain ASCII stays literal, anything else is UTF-16BE.
@@ -112,21 +126,22 @@ pub fn edit(input: &[u8], o: &MetaOptions) -> Result<Vec<u8>> {
     pdf::save(&mut doc)
 }
 
-/// Remove the Info dictionary and all XMP packets.
-pub fn strip(doc: &mut Document) {
+/// Remove the Info dictionary, all XMP packets and the private data of the
+/// programs that made the document. Returns whether there were any.
+pub fn strip(doc: &mut Document) -> bool {
+    let mut found = info_dict(doc).is_some_and(|d| !d.is_empty());
     doc.trailer.remove(b"Info");
     for obj in doc.objects.values_mut() {
-        match obj {
-            Object::Dictionary(d) => {
-                d.remove(b"Metadata");
-                d.remove(b"PieceInfo");
-            }
-            Object::Stream(s) => {
-                s.dict.remove(b"Metadata");
-            }
-            _ => {}
+        let d = match obj {
+            Object::Dictionary(d) => d,
+            Object::Stream(s) => &mut s.dict,
+            _ => continue,
+        };
+        for key in [&b"Metadata"[..], b"PieceInfo"] {
+            found |= d.remove(key).is_some();
         }
     }
+    found
 }
 
 #[cfg(test)]

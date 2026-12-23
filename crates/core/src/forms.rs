@@ -3,11 +3,13 @@
 //! longer be edited).
 
 use crate::error::{Error, Result};
+use crate::meta;
 use crate::pdf::{self, n, num, resolve};
 use crate::stamp;
+use crate::traces;
 use lopdf::{Document, Object, ObjectId, Stream, dictionary};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -590,6 +592,44 @@ pub fn fill(doc: &mut Document, values: &BTreeMap<String, FieldValue>) -> Result
         }
     }
     Ok(values.len())
+}
+
+/// What a field value says: its string, its stream, or each of its choices.
+pub(crate) fn texts(doc: &Document, value: &Object) -> Vec<String> {
+    match resolve(doc, value) {
+        o @ Object::String(..) => meta::decode_text(o).into_iter().collect(),
+        Object::Stream(s) => vec![traces::stream_text(s)],
+        Object::Array(a) => a.iter().flat_map(|o| texts(doc, o)).collect(),
+        _ => vec![],
+    }
+}
+
+/// Empty the text and choice fields whose value `holds` finds something in,
+/// read-only ones included, and draw them again. Returns which.
+pub(crate) fn clear_values(
+    doc: &mut Document,
+    holds: &dyn Fn(&str) -> bool,
+) -> Result<HashSet<ObjectId>> {
+    let mut cleared = HashSet::new();
+    for node in field_nodes(doc) {
+        if !matches!(kind_of(&node), Some("text" | "choice")) {
+            continue;
+        }
+        let said = pdf::inherited(doc, node.id, b"V").map(|v| texts(doc, &v));
+        if !said.is_some_and(|t| t.iter().any(|t| holds(t))) {
+            continue;
+        }
+        let d = doc.get_dictionary_mut(node.id)?;
+        d.set("V", text_string(""));
+        // The same value as XHTML, and where it is in a list.
+        d.remove(b"RV");
+        d.remove(b"I");
+        for w in &node.widgets {
+            text_appearance(doc, *w, "", node.flags & FF_MULTILINE != 0)?;
+        }
+        cleared.insert(node.id);
+    }
+    Ok(cleared)
 }
 
 #[cfg(test)]

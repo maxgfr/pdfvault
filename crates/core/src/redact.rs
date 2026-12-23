@@ -7,7 +7,8 @@
 use crate::compress;
 use crate::content::{self, Op};
 use crate::error::Result;
-use crate::interp::{self, Page};
+use crate::forms;
+use crate::interp::{self, Glyph, Page};
 use crate::pdf;
 use crate::scrub::Removal;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
@@ -17,6 +18,19 @@ use std::collections::HashSet;
 /// A glyph mostly outside the box stays visible, so it stays in the text too.
 const GLYPH_COVER: f32 = 0.2;
 
+/// Whether one of `boxes` takes this glyph.
+pub(crate) fn covered(g: &Glyph, boxes: &[[f32; 4]]) -> bool {
+    let a = interp::area(&g.bbox);
+    boxes.iter().any(|b| {
+        if a <= 1e-6 {
+            let c = g.center();
+            c[0] >= b[0] && c[0] <= b[2] && c[1] >= b[1] && c[1] <= b[3]
+        } else {
+            interp::area(&interp::intersect(&g.bbox, b)) >= a * GLYPH_COVER
+        }
+    })
+}
+
 /// What `boxes` (visual space, normalized) take off the page. `None` when the
 /// page cannot be read with certainty.
 pub fn removal(page: &Page, boxes: &[[f32; 4]]) -> Option<Removal> {
@@ -25,16 +39,7 @@ pub fn removal(page: &Page, boxes: &[[f32; 4]]) -> Option<Removal> {
     }
     let mut r = Removal::default();
     for (i, g) in page.glyphs.iter().enumerate() {
-        let a = interp::area(&g.bbox);
-        let hit = boxes.iter().any(|b| {
-            if a <= 1e-6 {
-                let c = g.center();
-                c[0] >= b[0] && c[0] <= b[2] && c[1] >= b[1] && c[1] <= b[3]
-            } else {
-                interp::area(&interp::intersect(&g.bbox, b)) >= a * GLYPH_COVER
-            }
-        });
-        if hit {
+        if covered(g, boxes) {
             r.glyphs.insert(i);
         }
     }
@@ -86,6 +91,51 @@ fn annotations(doc: &Document, page: ObjectId) -> Vec<Object> {
         .unwrap_or_default()
 }
 
+/// Whether an annotation is under one of `boxes`.
+fn annotation_under(
+    doc: &Document,
+    annot: &Object,
+    to_visual: &interp::Matrix,
+    boxes: &[[f32; 4]],
+) -> bool {
+    pdf::resolve(doc, annot)
+        .as_dict()
+        .ok()
+        .and_then(|d| d.get(b"Rect").ok())
+        .and_then(|r| pdf::rect(doc, r))
+        .is_some_and(|r| under(&interp::map_box(to_visual, r), boxes))
+}
+
+/// The text the annotations under `boxes` show on the page: the values of
+/// form fields and what text boxes say.
+pub(crate) fn texts_under(
+    doc: &Document,
+    page: ObjectId,
+    to_visual: &interp::Matrix,
+    boxes: &[[f32; 4]],
+) -> Vec<String> {
+    let mut out = vec![];
+    for a in annotations(doc, page) {
+        let Ok(d) = pdf::resolve(doc, &a).as_dict() else {
+            continue;
+        };
+        let value = match d.get(b"Subtype").and_then(Object::as_name) {
+            Ok(b"Widget") => match a.as_reference() {
+                Ok(id) => pdf::inherited(doc, id, b"V"),
+                Err(_) => d.get(b"V").cloned().ok(),
+            },
+            Ok(b"FreeText") => d.get(b"Contents").cloned().ok(),
+            _ => None,
+        };
+        if let Some(value) = value
+            && annotation_under(doc, &a, to_visual, boxes)
+        {
+            out.extend(forms::texts(doc, &value));
+        }
+    }
+    out
+}
+
 /// Remove the annotations (links, comments, form fields) that overlap a box,
 /// except the ones in `keep`. Returns how many went.
 pub fn remove_annotations(
@@ -101,13 +151,8 @@ pub fn remove_annotations(
     let count = annots.len();
     for a in annots {
         let id = a.as_reference().ok();
-        let hit = !id.is_some_and(|id| keep.contains(&id))
-            && pdf::resolve(doc, &a)
-                .as_dict()
-                .ok()
-                .and_then(|d| d.get(b"Rect").ok())
-                .and_then(|r| pdf::rect(doc, r))
-                .is_some_and(|r| under(&interp::map_box(to_visual, r), boxes));
+        let hit =
+            !id.is_some_and(|id| keep.contains(&id)) && annotation_under(doc, &a, to_visual, boxes);
         if hit {
             gone.extend(id);
         } else {
@@ -136,7 +181,7 @@ pub fn remove_all_annotations(doc: &mut Document, page: ObjectId) -> Result<()> 
 /// Take annotations out of the file with what only exists through them:
 /// their popups, the replies to them, and the form fields left without a
 /// widget, whose value is what the widget showed.
-fn forget_annotations(doc: &mut Document, mut gone: HashSet<ObjectId>) {
+pub(crate) fn forget_annotations(doc: &mut Document, mut gone: HashSet<ObjectId>) {
     if gone.is_empty() {
         return;
     }
@@ -178,24 +223,28 @@ fn forget_annotations(doc: &mut Document, mut gone: HashSet<ObjectId>) {
     }
     if fields {
         compress::prune_fields(doc, &gone);
-        // The same values again, in the form's XML.
-        let form = doc
-            .catalog()
-            .and_then(|c| c.get(b"AcroForm"))
-            .and_then(Object::as_reference);
-        let form = match form {
-            Ok(id) => doc.get_dictionary_mut(id).ok(),
-            Err(_) => doc
-                .catalog_mut()
-                .and_then(|c| c.get_mut(b"AcroForm"))
-                .and_then(Object::as_dict_mut)
-                .ok(),
-        };
-        if let Some(form) = form {
-            form.remove(b"XFA");
-        }
+        forget_xfa(doc);
     }
     pdf::forget(doc, &gone);
+}
+
+/// Drop the form's XML, which says the values of its fields again.
+pub(crate) fn forget_xfa(doc: &mut Document) {
+    let form = doc
+        .catalog()
+        .and_then(|c| c.get(b"AcroForm"))
+        .and_then(Object::as_reference);
+    let form = match form {
+        Ok(id) => doc.get_dictionary_mut(id).ok(),
+        Err(_) => doc
+            .catalog_mut()
+            .and_then(|c| c.get_mut(b"AcroForm"))
+            .and_then(Object::as_dict_mut)
+            .ok(),
+    };
+    if let Some(form) = form {
+        form.remove(b"XFA");
+    }
 }
 
 /// Replacement text named by the page's resources rather than written in its

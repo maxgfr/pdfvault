@@ -496,6 +496,179 @@ pub fn secrets_pdf() -> Vec<u8> {
     b.finish()
 }
 
+/// The edit that takes the name off the first page of [`traces_pdf`].
+pub const TRACES_NAME: &str = r#"{ "items": [
+    { "type": "redact", "page": 0, "x": 70, "y": 698, "w": 300, "h": 14 }
+] }"#;
+
+/// Two pages. The first says "Zephyrine Quillfeather" on a line of its own (at
+/// y = 702), and so does the rest of the file: "Quillfeather" and a word for
+/// the place, wherever a PDF can hold text outside of its pages.
+pub fn traces_pdf() -> Vec<u8> {
+    let mut b = Builder::new();
+    let say = |place: &str| Object::string_literal(format!("Quillfeather {place}"));
+    let first = b.text_page(&[
+        "Contract",
+        "Zephyrine Quillfeather",
+        "and the buyer, hereafter the party",
+    ]);
+    let second = b.text_page(&[
+        "Terms",
+        "The party signs the contract with the other party, and so on.",
+    ]);
+    b.outline(&[
+        ("Contract with Zephyrine Quillfeather, bookmark", 0),
+        ("Terms and the rest", 1),
+        ("By name", 0),
+    ]);
+    let stream = |b: &mut Builder, dict: Dictionary, text: &str| {
+        b.doc
+            .add_object(Stream::new(dict, text.as_bytes().to_vec()))
+    };
+    let rect = |y: i64| vec![100.into(), y.into(), 300.into(), (y + 20).into()];
+
+    // Properties.
+    let xmp = stream(
+        &mut b,
+        dictionary! { "Type" => "Metadata", "Subtype" => "XML" },
+        "<dc:title>Quillfeather xmp</dc:title>",
+    );
+    b.catalog_set("Metadata", xmp.into());
+    b.catalog_set(
+        "PieceInfo",
+        dictionary! { "App" => dictionary! { "Private" => say("private") } }.into(),
+    );
+
+    // Attached files: to the document, and pinned to a page.
+    let attach = |b: &mut Builder, place: &str| {
+        let file = stream(
+            b,
+            dictionary! { "Type" => "EmbeddedFile" },
+            &format!("Quillfeather {place}"),
+        );
+        b.doc.add_object(dictionary! {
+            "Type" => "Filespec", "F" => say("filename"), "UF" => say("filename"),
+            "EF" => dictionary! { "F" => file },
+        })
+    };
+    let (attached, pinned) = (attach(&mut b, "attached"), attach(&mut b, "pinned"));
+    b.catalog_set("AF", vec![attached.into()].into());
+    let pin = b.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "FileAttachment", "Rect" => rect(500), "FS" => pinned,
+    });
+
+    // Comments, one drawn on the page.
+    let note = b.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "Rect" => rect(460),
+        "Contents" => say("note"), "RC" => say("rich"), "T" => say("author"),
+    });
+    let drawn = |b: &mut Builder, place: &str| {
+        let font = b.font_id;
+        stream(
+            b,
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 200.into(), 20.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            },
+            &format!("BT /F1 12 Tf 2 5 Td (Quillfeather {place}) Tj ET"),
+        )
+    };
+    let look = drawn(&mut b, "box-drawn");
+    let text_box = b.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "FreeText", "Rect" => rect(420), "Contents" => say("box"),
+        "DA" => Object::string_literal("/Helv 12 Tf"), "AP" => dictionary! { "N" => look },
+    });
+
+    // A form field, and the form's XML.
+    let look = drawn(&mut b, "field-drawn");
+    let field = b.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx", "T" => Object::string_literal("party"),
+        "TU" => say("tooltip"), "V" => say("value"), "DV" => say("default"), "Rect" => rect(380),
+        // Read-only: no reason to keep it.
+        "Ff" => 1, "P" => second, "AP" => dictionary! { "N" => look },
+    });
+    let xfa = stream(&mut b, Dictionary::new(), "<party>Quillfeather xfa</party>");
+    b.catalog_set(
+        "AcroForm",
+        dictionary! {
+            "Fields" => vec![field.into()],
+            "XFA" => vec![Object::string_literal("datasets"), xfa.into()],
+        }
+        .into(),
+    );
+
+    // Links: to a place by its name, in both ways of naming one, and out.
+    let to = |page: ObjectId| -> Object { vec![page.into(), "Fit".into()].into() };
+    let link = |b: &mut Builder, y: i64, action: Dictionary| {
+        b.doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "Rect" => rect(y), "A" => action,
+        })
+    };
+    let named = link(
+        &mut b,
+        340,
+        dictionary! { "S" => "GoTo", "D" => Object::string_literal("Quillfeather-dest") },
+    );
+    let old = link(
+        &mut b,
+        300,
+        dictionary! { "S" => "GoTo", "D" => Object::Name(b"QuillfeatherOld".to_vec()) },
+    );
+    let out = link(
+        &mut b,
+        260,
+        dictionary! { "S" => "URI", "URI" => Object::string_literal("mailto:z@quillfeather.example") },
+    );
+    b.catalog_set(
+        "Dests",
+        dictionary! { "QuillfeatherOld" => to(second) }.into(),
+    );
+    // The nodes of a tree are objects of their own.
+    let leaf = b.doc.add_object(dictionary! {
+        "Limits" => vec![Object::string_literal("Quillfeather-dest"), Object::string_literal("terms")],
+        "Names" => vec![
+            Object::string_literal("Quillfeather-dest"), to(first),
+            Object::string_literal("terms"), to(second),
+        ],
+    });
+    let names = b.doc.add_object(dictionary! {
+        "Dests" => dictionary! { "Kids" => vec![leaf.into()] },
+        "EmbeddedFiles" => dictionary! { "Names" => vec![say("filename"), attached.into()] },
+    });
+    b.catalog_set("Names", names.into());
+
+    // A script, long enough for a stream of its own.
+    let script = stream(
+        &mut b,
+        Dictionary::new(),
+        "app.alert('Quillfeather script')",
+    );
+    b.catalog_set(
+        "OpenAction",
+        dictionary! { "S" => "JavaScript", "JS" => script }.into(),
+    );
+
+    let annots = [pin, note, text_box, field, named, old, out].map(Object::from);
+    let page = b.doc.get_dictionary_mut(second).unwrap();
+    page.set("Annots", annots.to_vec());
+    b.finish_doc();
+    let info = b.doc.trailer.get(b"Info").and_then(Object::as_reference);
+    let info = b.doc.get_dictionary_mut(info.unwrap()).unwrap();
+    info.set("Title", say("title"));
+    // The last bookmark goes by the name of its place.
+    for o in b.doc.objects.values_mut() {
+        if let Object::Dictionary(d) = o
+            && d.get(b"Title")
+                .and_then(Object::as_str)
+                .is_ok_and(|t| t == b"By name")
+        {
+            d.set("Dest", Object::string_literal("Quillfeather-dest"));
+        }
+    }
+    pdf::save(&mut b.doc).expect("save fixture")
+}
+
 /// Everything the PDF says anywhere, drawn or not: its strings and its
 /// streams, decoded.
 pub fn all_text(pdf_bytes: &[u8]) -> String {

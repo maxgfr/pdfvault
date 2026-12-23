@@ -15,7 +15,8 @@
 //! black boxes are drawn on top. A page whose redaction cannot be done in the
 //! content with certainty is listed in [`EditReport::flatten`] for the
 //! renderer to turn into an image (`pdfvault-render`'s `edit` does that and
-//! double-checks the others).
+//! double-checks the others). What the rest of the file says of the same
+//! words then goes too ([`crate::traces`]).
 //!
 //! Text is written with embedded font subsets (feature `typeset`): the
 //! bundled Liberation fonts, or font files given as attachments. A `replace`
@@ -31,6 +32,7 @@ use crate::redact;
 use crate::scrub::{self, Removal};
 use crate::stamp::{self, cm, parse_color};
 use crate::textedit;
+use crate::traces::{self, Redacted, Traces};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -460,6 +462,9 @@ pub struct EditReport {
     pub redacted_pages: Vec<usize>,
     /// Pages left for the renderer to turn into images (0-based).
     pub flatten: Vec<usize>,
+    /// What redacting did outside of the pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traces: Option<Traces>,
 }
 
 /// Which bundled fonts an edit needs, so the caller can pass just those, and
@@ -1975,11 +1980,13 @@ pub fn edit(inputs: &[Vec<u8>], o: &EditOptions) -> Result<(Vec<u8>, EditReport)
 
     // 3. Redaction, of the pages as they now are.
     let mut drawn: HashSet<ObjectId> = HashSet::new();
+    let mut redacted = Redacted::default();
     for (&p, b) in &boxes {
         let id = ids[p];
         let mut done = false;
+        let page = interp::interpret(&doc, id);
+        redacted.read(&doc, id, p, &page, b);
         if o.redaction == Redaction::Remove {
-            let page = interp::interpret(&doc, id);
             if let Some(r) = redact::removal(&page, b)
                 && scrub::apply(&mut doc, id, &page, &r).is_ok()
             {
@@ -2010,14 +2017,15 @@ pub fn edit(inputs: &[Vec<u8>], o: &EditOptions) -> Result<(Vec<u8>, EditReport)
         draw(&mut doc, id, black.into_bytes())?;
     }
     if !boxes.is_empty() {
-        let redacted: HashSet<ObjectId> = boxes.keys().map(|&p| ids[p]).collect();
-        redact::clear_structure_text(&mut doc, &redacted);
+        let pages: HashSet<ObjectId> = boxes.keys().map(|&p| ids[p]).collect();
+        redact::clear_structure_text(&mut doc, &pages);
         // A comment on a page about to become an image goes with the page.
         report.covered_notes = notes
             .iter()
             .filter(|(p, id)| !doc.objects.contains_key(id) || report.flatten.contains(p))
             .count();
         redact::forget_undrawn(&mut doc, drawn);
+        report.traces = Some(traces::clean(&mut doc, redacted, &boxes)?);
     }
     let out = pdf::save(&mut doc)?;
     if o.flatten_fields {
@@ -2679,5 +2687,141 @@ mod tests {
         let doc = pdf::load(&out, None).unwrap();
         let page = interp::interpret(&doc, pdf::page_ids(&doc)[0]);
         assert_eq!(page.images.len(), 1);
+    }
+
+    /// What [`fixtures::traces_pdf`] still says at `places` once the name is
+    /// off its first page. Each place is checked to have said it before.
+    fn still_said(places: &[&str]) -> Vec<String> {
+        let pdf = fixtures::traces_pdf();
+        qpdf_check(&pdf);
+        let before = fixtures::all_text(&pdf);
+        let (out, rep) = edit(&[pdf], &parse(fixtures::TRACES_NAME)).unwrap();
+        qpdf_check(&out);
+        assert_eq!((rep.redacted_pages, rep.flatten), (vec![1], vec![]));
+        assert!(!read(&out, 0).contains("Quillfeather"));
+        assert!(read(&out, 1).contains("The party signs the contract"));
+        let after = fixtures::all_text(&out);
+        places
+            .iter()
+            .map(|place| format!("Quillfeather {place}"))
+            .inspect(|said| assert!(before.contains(said), "{said}"))
+            .filter(|said| after.contains(said))
+            .collect()
+    }
+
+    fn without_the_name() -> Document {
+        let (out, _) = edit(&[fixtures::traces_pdf()], &parse(fixtures::TRACES_NAME)).unwrap();
+        pdf::load(&out, None).unwrap()
+    }
+
+    #[test]
+    fn redaction_clears_the_properties() {
+        assert_eq!(still_said(&["title"]), Vec::<String>::new());
+        assert!(crate::meta::read(&without_the_name()).info.is_empty());
+    }
+
+    #[test]
+    fn redaction_clears_the_xmp_and_private_data() {
+        assert_eq!(still_said(&["xmp", "private"]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn redaction_removes_the_attached_files() {
+        assert_eq!(
+            still_said(&["attached", "pinned", "filename"]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn redaction_takes_the_words_out_of_the_bookmarks() {
+        let said = fixtures::all_text(&{
+            let mut doc = without_the_name();
+            pdf::save(&mut doc).unwrap()
+        });
+        assert!(said.contains("Contract with \u{2588}\u{2588}\u{2588}, bookmark"));
+        assert!(said.contains("Terms and the rest"));
+        assert!(!said.contains("Zephyrine"));
+    }
+
+    #[test]
+    fn redaction_takes_the_words_out_of_the_comments() {
+        assert_eq!(
+            still_said(&["note", "rich", "author", "box", "box-drawn"]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn redaction_empties_the_form_fields_that_say_the_words() {
+        assert_eq!(
+            still_said(&["value", "default", "tooltip", "field-drawn", "xfa"]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn redaction_renames_the_destinations_and_their_links() {
+        let mut doc = without_the_name();
+        let all = format!("{:?}", doc.objects);
+        assert!(!all.contains("Quillfeather"), "{all}");
+        // The links still lead to a page: every name used is a name defined.
+        let used: Vec<Vec<u8>> = doc
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .filter_map(|d| match d.get(b"A").and_then(Object::as_dict) {
+                Ok(action) => action.get(b"D").ok(),
+                Err(_) => d.get(b"Dest").ok(),
+            })
+            .filter_map(|o| match o {
+                Object::String(s, _) | Object::Name(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(used.len(), 3);
+        let cat = doc.catalog_mut().unwrap().clone();
+        let old = pdf::resolve(&doc, cat.get(b"Dests").unwrap());
+        let names = pdf::resolve(&doc, cat.get(b"Names").unwrap());
+        let tree = pdf::resolve(&doc, names.as_dict().unwrap().get(b"Dests").unwrap());
+        let list = tree.as_dict().unwrap().get(b"Names").unwrap();
+        for name in used {
+            let in_tree = list.as_array().unwrap().iter();
+            assert!(
+                old.as_dict().unwrap().has(&name)
+                    || in_tree.filter_map(|o| o.as_str().ok()).any(|n| n == name),
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn redaction_clears_the_links_and_scripts_that_say_the_words() {
+        assert_eq!(still_said(&["script"]), Vec::<String>::new());
+        let all = format!("{:?}", without_the_name().objects);
+        assert!(!all.contains("quillfeather.example"), "{all}");
+    }
+
+    #[test]
+    fn words_still_on_a_page_stay_in_the_bookmarks() {
+        // The box also takes "and the buyer, hereafter the party".
+        let json = fixtures::TRACES_NAME
+            .replace("698", "680")
+            .replace("14 }", "32 }");
+        let (out, _) = edit(&[fixtures::traces_pdf()], &parse(&json)).unwrap();
+        assert!(!read(&out, 0).contains("buyer"));
+        assert!(fixtures::all_text(&out).contains("Terms and the rest"));
+    }
+
+    #[test]
+    fn a_page_turned_into_an_image_is_cleaned_after_too() {
+        let json = fixtures::TRACES_NAME.replacen('{', r#"{ "redaction": "flatten","#, 1);
+        let (out, rep) = edit(&[fixtures::traces_pdf()], &parse(&json)).unwrap();
+        assert_eq!(rep.flatten, vec![0]);
+        let doc = pdf::load(&out, None).unwrap();
+        // The page itself is still to be drawn by the renderer.
+        let said = fixtures::all_text(&out).matches("Quillfeather").count();
+        assert_eq!(said, 1);
+        assert!(crate::meta::read(&doc).info.is_empty());
     }
 }
