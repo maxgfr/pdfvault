@@ -13,6 +13,20 @@ test("a digital signature is seen", () => {
   expect(pdfMarks(pdf("5 0 obj\n<< /Type /Sig /ByteRange [0 10 20 30] /Contents <00> >>\nendobj")).signed).toBe(true);
 });
 
+test("words that look like a signature are not one", () => {
+  const signed = (body: string) => pdfMarks(pdf(body)).signed;
+  // In a text, in a comment, in the content of a page.
+  expect(signed("5 0 obj\n<< /Title (how to write /ByteRange [0 10 20 30] and /Contents <00>) >>\nendobj")).toBe(false);
+  expect(signed("5 0 obj\n<< /A 1 % /ByteRange [0 10 20 30] /Contents <00>\n>>\nendobj")).toBe(false);
+  expect(signed("5 0 obj\n<< /Length 60 >>\nstream\n/ByteRange [0 10 20 30] /Contents <00>\nendstream\nendobj")).toBe(false);
+  // A field waiting for a signature, and one whose /Contents is another dictionary's.
+  expect(signed("5 0 obj\n<< /ByteRange [0 0 0 0] /Contents <00> >>\nendobj")).toBe(false);
+  expect(signed("5 0 obj\n<< /Contents (a note) /V << /ByteRange [0 10 20 30] >> >>\nendobj")).toBe(false);
+  // Real ones: the value first and long, or written inside its field.
+  expect(signed(`5 0 obj\n<</Contents <${"0".repeat(40_000)}>/ByteRange[ 0 10 40010 30 ]/M (D:2026\\)\\(>>)>>\nendobj`)).toBe(true);
+  expect(signed("5 0 obj\n<< /FT /Sig /T (it's \\) mine) /V << /Contents <00> /ByteRange [0 10 20 30] >> >>\nendobj")).toBe(true);
+});
+
 test("the kind of protection is named, from a reference or a direct dictionary", () => {
   const objects = "112 0 obj\n<< /Filter /FlateDecode >>\nendobj\n12 0 obj\n<< /CF << >> /Filter /Standard /V 5 >>\nendobj\n";
   expect(pdfMarks(pdf(`${objects}trailer << /Encrypt 12 0 R >>`)).protectedBy).toBe("Standard");
@@ -21,6 +35,9 @@ test("the kind of protection is named, from a reference or a direct dictionary",
 
 test("a file whose end is missing is seen, padding is not a missing end", () => {
   expect(pdfMarks(pdf("1 0 obj\n<< >>\nendobj", "").slice(0, -4)).cut).toBe(true);
+  // Cut in the last lines: the word alone does not make an end.
+  for (const end of ["startxref\n", "startxref\n9\n", "startxref\n9\n%%E", "%%EOF is the end\n"]) expect(pdfMarks(pdf("1 0 obj", end)).cut).toBe(true);
+  expect(pdfMarks(pdf("1 0 obj", "startxref\r\n9\r\n%%EOF")).cut).toBe(false);
   expect(pdfMarks(new Uint8Array([...pdf("1 0 obj"), ...new Uint8Array(5000)])).cut).toBe(false);
 });
 
