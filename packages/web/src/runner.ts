@@ -38,11 +38,15 @@ export async function runJob(
   onProgress: (label: string, fraction: number | null) => void,
   signal?: AbortSignal,
 ): Promise<JobResult> {
+  const cancelled = () => new EngineError("internal", "cancelled");
   const modules: JobRequest["modules"] = {};
   for (const name of ["core", ...heavy] as ModuleName[]) {
+    // Loading a module takes a while: the job may be given up in the meantime.
+    if (signal?.aborted) throw cancelled();
     onProgress(name === "core" ? "Starting the engine" : `Loading the ${LOADING[name]}`, null);
     modules[name] = await compile(name);
   }
+  if (signal?.aborted) throw cancelled();
   const worker = new Worker(scriptURL("./worker.js"), { type: "module", name: `pdfvault-${toolId}` });
   return new Promise<JobResult>((resolve, reject) => {
     const finish = () => {
@@ -52,7 +56,7 @@ export async function runJob(
     };
     const abort = () => {
       finish();
-      reject(new EngineError("internal", "cancelled"));
+      reject(cancelled());
     };
     const timer = setTimeout(() => {
       finish();

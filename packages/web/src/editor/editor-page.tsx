@@ -184,6 +184,7 @@ export function EditorPage() {
         setProgress(fraction === null ? label : `${label} (${Math.round(fraction * 100)}%)`),
         signal,
       );
+      if (signal.aborted) return;
       const urls = r.files.map((x) => URL.createObjectURL(new Blob([x.bytes as BlobPart], { type: "image/jpeg" })));
       const srcPages = info.pageSizes.map((s, i) => {
         const turned = s.rotation % 180 !== 0;
