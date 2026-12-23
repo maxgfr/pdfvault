@@ -40,6 +40,8 @@ export function ScanPage() {
   const [problems, setProblems] = useState<string[]>([]);
   const [progress, setProgress] = useState<{ label: string; fraction: number | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The pages changed while their PDF was being made: it was dropped. */
+  const [outdated, setOutdated] = useState(false);
   const [needsModel, setNeedsModel] = useState<ModelPackId | null>(null);
   const [made, setMade] = useState<Made | null>(null);
   const [saved, setSaved] = useState(false);
@@ -55,9 +57,14 @@ export function ScanPage() {
     });
   }, []);
 
-  // A page, corner or setting changed since the PDF was made makes it stale.
+  // A page, corner or setting changed since the PDF was made makes it stale, and one being made too.
   const recipe = [filter, pageSize, ocr, ...pages.map((p) => `${p.key}:${p.rotate}:${p.corners?.flat().join(",")}`)].join("|");
-  useEffect(() => setMade(null), [recipe]);
+  useEffect(() => {
+    setMade(null);
+    if (!abort.current) return;
+    abort.current.abort();
+    setOutdated(pages.length > 0);
+  }, [recipe]);
 
   const addPhotos = async (files: File[]) => {
     const found: Uint8Array[] = [];
@@ -78,18 +85,23 @@ export function ScanPage() {
     setNeedsModel(null);
     setMade(null);
     setSaved(false);
+    setOutdated(false);
     const ctrl = new AbortController();
     abort.current = ctrl;
     const photos = session.pages.map((p) => p.bytes);
+    const settings = JSON.stringify(session.settings());
     try {
       const r = await runJob(
         "scan",
         photos,
-        { filter, pageSize, ocr, corners: JSON.stringify(session.settings()) },
+        { filter, pageSize, ocr, corners: settings },
         ocr ? ["render", "ocr"] : [],
         (label, fraction) => setProgress({ label, fraction }),
         ctrl.signal,
       );
+      if (session.pages.length !== photos.length || photos.some((b, i) => session.pages[i]!.bytes !== b) || JSON.stringify(session.settings()) !== settings) {
+        return setOutdated(true);
+      }
       const name = `scan-${today()}.pdf`;
       const bytes = r.files[0]!.bytes;
       const [file] = workspace.add([{ name, bytes, unsaved: true }]);
@@ -259,6 +271,11 @@ export function ScanPage() {
                 </div>
               ) : null}
               {error ? <p className="error-text" role="alert">{error}</p> : null}
+              {outdated ? (
+                <p className="caution" role="status">
+                  Something changed while the PDF was being made, so it was stopped: it would not have been the scan you see. Make it again.
+                </p>
+              ) : null}
               {needsModel ? (
                 <ModelPrompt
                   pack={needsModel}

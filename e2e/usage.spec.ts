@@ -131,6 +131,30 @@ test("the ZIP of a batch waits for its last file", async ({ page }) => {
   expect(execFileSync("unzip", ["-Z1", (await dl.path())!]).toString().trim().split("\n")).toHaveLength(3);
 });
 
+test("a photo added while the PDF is being made is not left out of it in silence", async ({ page }) => {
+  const letGo = await hold(page, "scan");
+  await page.goto("./#/scan");
+  const photos = page.getByLabel("Photos to scan");
+  const previews = page.getByRole("list", { name: "Pages" }).locator("img");
+  await photos.setInputFiles([fixture("photo.jpg")]);
+  await expect(previews).toHaveCount(1, { timeout: 30_000 });
+  await page.getByRole("button", { name: "Make the PDF (1 page)" }).click();
+  await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await photos.setInputFiles([fixture("photo.png")]);
+  await expect(previews).toHaveCount(2, { timeout: 30_000 });
+  await letGo();
+
+  await expect(page.getByText("Something changed while the PDF was being made")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cancel" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Result" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Make the PDF (2 pages)" }).click();
+  await expect(async () => {
+    await letGo();
+    await expect(page.getByRole("region", { name: "Result" })).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 60_000 });
+  await expect(page.getByRole("link", { name: /Your files/ })).toContainText("1");
+});
+
 test("edits are still there after a visit to another page, and closing the tab asks first", async ({ page }) => {
   const w = await watch(page);
   await openInEditor(page, "text-3.pdf");
