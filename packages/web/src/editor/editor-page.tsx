@@ -151,7 +151,7 @@ export function EditorPage() {
 
   const open = async (f: Source, pw?: string) => {
     abort.current?.abort();
-    abort.current = new AbortController();
+    const { signal } = (abort.current = new AbortController());
     if (pages) release({ pages, images });
     setFile(f);
     setPages(null);
@@ -165,12 +165,14 @@ export function EditorPage() {
     try {
       setProgress("Reading the document");
       const info = await coreReport<Info>("info", f.bytes, opts);
+      if (signal.aborted) return;
       if (info.pages === 0 && info.security.needsPassword) {
         setNeedsPassword(true);
         setProgress(null);
         return;
       }
       const form = await coreReport<{ fields: FormField[] }>("form-fields", f.bytes, opts);
+      if (signal.aborted) return;
       // The page's own text, for Edit text, read while the pages render.
       const lines = coreReport<{ paragraphs: Paragraph[]; objects: PageObject[] }>("text-runs", f.bytes, opts).then(
         (r) => r,
@@ -180,7 +182,7 @@ export function EditorPage() {
       const dpi = Math.round(96 * Math.min(window.devicePixelRatio || 1, 2));
       const r = await runJob("pdf2img", [f.bytes], { format: "jpeg", dpi, quality: 82, ...opts }, ["render"], (label, fraction) =>
         setProgress(fraction === null ? label : `${label} (${Math.round(fraction * 100)}%)`),
-        abort.current.signal,
+        signal,
       );
       const urls = r.files.map((x) => URL.createObjectURL(new Blob([x.bytes as BlobPart], { type: "image/jpeg" })));
       const srcPages = info.pageSizes.map((s, i) => {
@@ -190,6 +192,10 @@ export function EditorPage() {
       setFile({ ...f, password: opts.password });
       setFields(form.fields);
       const found = await lines;
+      if (signal.aborted) {
+        for (const url of urls) URL.revokeObjectURL(url);
+        return;
+      }
       setParagraphs(found.paragraphs ?? []);
       setObjects(found.objects ?? []);
       setPreviews({});
@@ -200,11 +206,11 @@ export function EditorPage() {
       setCurrent(0);
     } catch (e) {
       const err = explain(e, f.bytes);
-      if (err.message === "cancelled") return;
+      if (signal.aborted) return;
       if (err.code === "password_required" || err.code === "wrong_password") setNeedsPassword(true);
       if (err.code !== "password_required") setError(err.message);
     } finally {
-      setProgress(null);
+      if (!signal.aborted) setProgress(null);
     }
   };
 
