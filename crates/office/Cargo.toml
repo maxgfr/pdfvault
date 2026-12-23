@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 pdfvault-core.workspace = true
-office2pdf = { version = "0.11", default-features = false }
+office2pdf = { version = "0.12", default-features = false }
 # The same zip office2pdf already builds; no second copy.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 serde = { version = "1", features = ["derive"] }
