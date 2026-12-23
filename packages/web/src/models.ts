@@ -26,9 +26,9 @@ export async function downloadPack(id: ModelPackId, onProgress?: (fraction: numb
   // Ask the browser not to evict the models under storage pressure.
   await navigator.storage?.persist?.().catch(() => false);
   const cache = await caches.open(MODEL_CACHE);
-  // No guess at free space first: storage.estimate() covers the whole origin
-  // (maxgfr.github.io hosts other apps) and can report it full when it is
-  // not. A store that really fails says so below.
+  // No guess at free space first: storage.estimate() covers the whole origin,
+  // is only approximate, and can report it full when it is not.
+  // A store that really fails says so below.
   const total = packBytes(id);
   let done = 0;
   let shown = -1;

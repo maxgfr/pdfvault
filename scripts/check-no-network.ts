@@ -11,7 +11,8 @@ const dist = process.argv[2] ?? "packages/web/dist";
 const ALLOWED_HOSTS: [string, string][] = [
   ["react.dev", "React's minified-error decoder URL inside thrown Error messages"],
   ["www.w3.org", "SVG/XHTML namespace URIs, never dereferenced"],
-  ["maxgfr.github.io", "the site's own canonical address in a <link rel=canonical>"],
+  ["pdfvault.maxgfr.fr", "the site's own canonical address in a <link rel=canonical>"],
+  ["maxgfr.github.io", "the site's old address: move.html opens a window there, on a click, to copy the data kept there"],
   ["github.com", "the 'Source' links: anchors the user chooses to follow, not requests"],
   ["www.idpf.org", "EPUB XML namespace, a string written into generated books"],
   ["purl.org", "Dublin Core namespace, a string written into generated books"],

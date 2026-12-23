@@ -12,7 +12,7 @@
     "wasm",
     "cli"
   ],
-  "homepage": "https://maxgfr.github.io/pdfvault",
+  "homepage": "https://pdfvault.maxgfr.fr",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/maxgfr/pdfvault.git"

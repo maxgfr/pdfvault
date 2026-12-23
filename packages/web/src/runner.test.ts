@@ -12,7 +12,7 @@ beforeEach(() => {
   started = [];
   const loaded = new Promise<void>((resolve) => (load = resolve));
   const stand = (key: string, value: unknown) => Object.defineProperty(globalThis, key, { configurable: true, value });
-  stand("location", new URL("http://localhost/pdfvault/"));
+  stand("location", new URL("http://localhost/"));
   stand("fetch", async (url: URL) => url.pathname);
   stand(
     "Worker",

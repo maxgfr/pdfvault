@@ -297,7 +297,7 @@ test("a new version waits until it is asked for", async ({ page }) => {
   const types: Record<string, string> = { html: "text/html", js: "text/javascript", css: "text/css", wasm: "application/wasm", svg: "image/svg+xml", webmanifest: "application/manifest+json" };
   let next = false;
   const server = createServer((req, res) => {
-    const path = new URL(req.url ?? "/", "http://localhost").pathname.replace(/^\/pdfvault\//, "") || "index.html";
+    const path = new URL(req.url ?? "/", "http://localhost").pathname.replace(/^\//, "") || "index.html";
     void readFile(dist + path).then(
       (bytes) => {
         let body: Buffer | string = bytes;
@@ -311,7 +311,7 @@ test("a new version waits until it is asked for", async ({ page }) => {
   });
   await new Promise<void>((go) => server.listen(0, "localhost", go));
   try {
-    await page.goto(`http://localhost:${(server.address() as AddressInfo).port}/pdfvault/`);
+    await page.goto(`http://localhost:${(server.address() as AddressInfo).port}/`);
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 30_000 });
     next = true;
     await page.reload();

@@ -2,7 +2,7 @@
 
 **Private PDF and image tools that never upload your files.** Drop your PDFs, photos and Word, Excel or PowerPoint files, then compress, edit, sign, fill, redact, merge, split, protect, OCR or convert them, entirely on your device. One Rust engine compiled to WebAssembly runs both the website and the command-line tool, so they always produce the same bytes.
 
-**→ [maxgfr.github.io/pdfvault](https://maxgfr.github.io/pdfvault/)** · works offline after the first visit · `bunx pdfvault --help`
+**→ [pdfvault.maxgfr.fr](https://pdfvault.maxgfr.fr/)** · works offline after the first visit · `bunx pdfvault --help`
 
 [![CI](https://github.com/maxgfr/pdfvault/actions/workflows/ci.yml/badge.svg)](https://github.com/maxgfr/pdfvault/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/maxgfr/pdfvault)](https://github.com/maxgfr/pdfvault/releases)
@@ -144,7 +144,7 @@ bun run build:wasm       # crates → packages/engine/wasm
 bun run fixtures         # generated test PDFs and images (no third-party binaries)
 cargo test --workspace   # Rust, incl. qpdf --check on outputs and OCR
 bun run test             # engine, CLI, vault crypto, no-network checker
-bun run dev              # site at http://localhost:4173/pdfvault/
+bun run dev              # site at http://localhost:4173/
 bun run e2e              # Playwright
 bun run build:binaries macos-arm64   # standalone executable(s)
 ```

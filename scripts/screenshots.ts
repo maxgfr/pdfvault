@@ -3,7 +3,7 @@ import { chromium } from "@playwright/test";
 
 const out = new URL("../docs/", import.meta.url).pathname;
 const fixtures = new URL("../fixtures/generated/", import.meta.url).pathname;
-const base = "http://localhost:4173/pdfvault/";
+const base = "http://localhost:4173/";
 const browser = await chromium.launch();
 for (const scheme of ["light", "dark"] as const) {
   const page = await browser.newPage({ viewport: { width: 1200, height: 820 }, deviceScaleFactor: 2, colorScheme: scheme });

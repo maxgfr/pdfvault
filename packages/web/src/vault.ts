@@ -279,9 +279,9 @@ class Vault {
   }
 
   /**
-   * Encrypt and keep a file. Rejects when IndexedDB refuses it: the origin
-   * (maxgfr.github.io) is shared with every other app on it, so its quota can
-   * be full of someone else's data. Callers say so with `storeFailure`.
+   * Encrypt and keep a file. Rejects when IndexedDB refuses it: the
+   * quota is the origin's, which the OCR models also fill, and the browser can
+   * lower it. Callers say so with `storeFailure`.
    */
   async add(name: string, type: string, bytes: Uint8Array): Promise<VaultFile> {
     const key = this.#need();

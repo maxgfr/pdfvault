@@ -2,7 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
-export const siteURL = process.env.PDFVAULT_URL ?? "http://localhost:4173/pdfvault/";
+export const siteURL = process.env.PDFVAULT_URL ?? "http://localhost:4173/";
 const siteOrigin = new URL(siteURL).origin;
 
 export const fixtures = new URL("../fixtures/generated/", import.meta.url).pathname;

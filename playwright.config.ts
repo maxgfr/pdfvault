@@ -2,7 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 // PDFVAULT_URL runs the suite against a deployed site instead of a local build.
 const remote = process.env.PDFVAULT_URL;
-export const baseURL = remote ?? "http://localhost:4173/pdfvault/";
+export const baseURL = remote ?? "http://localhost:4173/";
 
 export default defineConfig({
   testDir: "e2e",
@@ -17,7 +17,7 @@ export default defineConfig({
     ? undefined
     : {
         command: "bun packages/web/build.ts --serve",
-        url: "http://localhost:4173/pdfvault/",
+        url: "http://localhost:4173/",
         reuseExistingServer: !process.env.CI,
         timeout: 180_000,
       },

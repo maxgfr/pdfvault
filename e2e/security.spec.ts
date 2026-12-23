@@ -53,6 +53,13 @@ test("refuses to run inside a frame", async ({ page }) => {
   expect(await frame.locator("#root").count()).toBe(0);
 });
 
+test("the service worker leaves the move page alone", async ({ page }) => {
+  await page.goto("./");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 30_000 });
+  await page.goto("./move.html");
+  await expect(page.getByRole("heading", { level: 1, name: "Bring your data here" })).toBeVisible();
+});
+
 test("works offline after the first visit", async ({ page, context }) => {
   await page.goto("./");
   await page.evaluate(() => navigator.serviceWorker.ready);
@@ -105,8 +112,8 @@ test("the OCR model is downloaded only when asked, works offline, and can be del
 });
 
 test("the OCR model downloads on an origin that reports itself over quota", async ({ page }) => {
-  // maxgfr.github.io hosts other apps: storage.estimate() counts them all and
-  // can report more used than allowed. That must not stop the download.
+  // storage.estimate() counts the whole origin and is only a guess: it can
+  // report more used than allowed. That must not stop the download.
   await page.addInitScript(() => {
     navigator.storage.estimate = async () => ({ quota: 2 ** 31, usage: 2 ** 32 });
   });
