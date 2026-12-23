@@ -1,0 +1,53 @@
+import { expect, setSystemTime, test } from "bun:test";
+import { pdfMarks, toolById, type Engine } from "../src/index.ts";
+import { engine, fixture } from "./loader.ts";
+
+const pdf = (body: string, end = "startxref\n9\n%%EOF\n") => new TextEncoder().encode(`%PDF-1.7\n${body}\n${end}`);
+
+test("a plain PDF carries no mark", () => {
+  // The words in a page's text are not the keys.
+  expect(pdfMarks(pdf("(About /Encrypt and /ByteRange) Tj"))).toEqual({ signed: false, protectedBy: null, cut: false });
+});
+
+test("a digital signature is seen", () => {
+  expect(pdfMarks(pdf("5 0 obj\n<< /Type /Sig /ByteRange [0 10 20 30] /Contents <00> >>\nendobj")).signed).toBe(true);
+});
+
+test("the kind of protection is named, from a reference or a direct dictionary", () => {
+  const objects = "112 0 obj\n<< /Filter /FlateDecode >>\nendobj\n12 0 obj\n<< /CF << >> /Filter /Standard /V 5 >>\nendobj\n";
+  expect(pdfMarks(pdf(`${objects}trailer << /Encrypt 12 0 R >>`)).protectedBy).toBe("Standard");
+  expect(pdfMarks(pdf("trailer << /Encrypt << /Filter /Adobe.PubSec /V 4 >> >>")).protectedBy).toBe("Adobe.PubSec");
+});
+
+test("a file whose end is missing is seen, padding is not a missing end", () => {
+  expect(pdfMarks(pdf("1 0 obj\n<< >>\nendobj", "").slice(0, -4)).cut).toBe(true);
+  expect(pdfMarks(new Uint8Array([...pdf("1 0 obj"), ...new Uint8Array(5000)])).cut).toBe(false);
+});
+
+test("what the engine writes is read back: protected or not, never cut", async () => {
+  const plain = await fixture("text-3.pdf");
+  const locked = (await toolById.get("encrypt")!.run(engine, [plain], { userPassword: "s3cret" })).files[0]!.bytes;
+  expect(pdfMarks(plain)).toEqual({ signed: false, protectedBy: null, cut: false });
+  expect(pdfMarks(locked)).toEqual({ signed: false, protectedBy: "Standard", cut: false });
+});
+
+test("a password a PDF cannot hold is refused for what it is, not as a damaged file", async () => {
+  const run = toolById.get("encrypt")!.run(engine, [await fixture("text-3.pdf")], { userPassword: "pass🙂word" });
+  await expect(run).rejects.toMatchObject({ code: "invalid_option", message: expect.stringContaining("choose another password") });
+});
+
+test("the default date of a header is the user's day, not the one in Greenwich", async () => {
+  const before = process.env.TZ;
+  process.env.TZ = "Pacific/Kiritimati";
+  let sent: { date?: string } = {};
+  const fake = { core: async (_op: string, _in: Uint8Array[], o: { date?: string }) => ((sent = o), { files: [], report: null }) } as unknown as Engine;
+  try {
+    setSystemTime(new Date("2026-03-01T11:00:00Z")); // already 2 March, 01:00, in Kiritimati
+    await toolById.get("header-footer")!.run(fake, [new Uint8Array()], { headerLeft: "{date}" });
+  } finally {
+    setSystemTime();
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
+  expect(sent.date).toBe("2026-03-02");
+});

@@ -91,6 +91,12 @@ const pagesField = (label = "Pages", help = "For example 1-3,7,10-. Empty means 
 
 const pw = (o: Options) => ({ password: str(o.password) });
 
+/** Today's date where the user is, as YYYY-MM-DD: UTC is already tomorrow, or still yesterday, part of the day. */
+export function today(now = new Date()): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
 const isPdf = (b: Uint8Array) => new TextDecoder().decode(b.subarray(0, 1024)).includes("%PDF-");
 /** A zip: what a .docx, .xlsx or .pptx is. The office module checks the parts. */
 const isZip = (b: Uint8Array) => b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04;
@@ -183,6 +189,18 @@ const permissions = (o: Options) => ({
   fillForms: bool(o.allowFillForms),
   assemble: bool(o.allowAssemble),
 });
+
+/** Encrypt, naming the one thing about a password that can be wrong here: PDF passwords allow only some characters. */
+async function protect(engine: Engine, pdf: Uint8Array, options: object): Promise<RunResult> {
+  try {
+    return await engine.core("encrypt", [pdf], options);
+  } catch (e) {
+    if (e instanceof EngineError && e.code === "invalid_pdf" && e.message.includes("decryption error")) {
+      throw new EngineError("invalid_option", "a PDF password cannot hold some of these characters (emoji, tabs, or digits after right-to-left letters): choose another password");
+    }
+    throw e;
+  }
+}
 
 /** A page needs OCR when it has no extractable text. */
 interface TextPage {
@@ -715,7 +733,7 @@ export const tools: Tool[] = [
         footerLeft: str(o.footerLeft) ?? "",
         footerCenter: str(o.footerCenter) ?? "",
         footerRight: str(o.footerRight) ?? "",
-        date: str(o.date) ?? new Date().toISOString().slice(0, 10),
+        date: str(o.date) ?? today(),
         skipFirst: bool(o.skipFirst),
         fontSize: num(o.fontSize) ?? 10,
         color: str(o.color) ?? "#333333",
@@ -868,7 +886,7 @@ export const tools: Tool[] = [
       password,
     ],
     run: (engine, [pdf], o) =>
-      engine.core("encrypt", [pdf!], {
+      protect(engine, pdf!, {
         userPassword: required(o, "userPassword", "Password to open"),
         ownerPassword: str(o.ownerPassword),
         permissions: permissions(o),
@@ -883,7 +901,7 @@ export const tools: Tool[] = [
     input: "pdf",
     fields: [{ kind: "password", name: "ownerPassword", label: "Owner password", required: true }, ...permissionFields(false), password],
     run: (engine, [pdf], o) =>
-      engine.core("encrypt", [pdf!], {
+      protect(engine, pdf!, {
         userPassword: "",
         ownerPassword: required(o, "ownerPassword", "Owner password"),
         permissions: permissions(o),
