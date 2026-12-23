@@ -8,7 +8,7 @@ use crate::compress;
 use crate::error::Result;
 use crate::interp::{self, Page};
 use crate::scrub::Removal;
-use lopdf::{Document, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::HashSet;
 
 /// Share of a glyph's box a redaction box must cover for the glyph to go.
@@ -132,11 +132,32 @@ pub fn remove_annotations(
 fn names_page(kids: &Object, pages: &HashSet<ObjectId>) -> bool {
     match kids {
         Object::Array(a) => a.iter().any(|k| names_page(k, pages)),
-        Object::Dictionary(d) => d
-            .get(b"Pg")
-            .and_then(Object::as_reference)
-            .is_ok_and(|id| pages.contains(&id)),
+        Object::Dictionary(d) => {
+            d.get(b"Pg")
+                .and_then(Object::as_reference)
+                .is_ok_and(|id| pages.contains(&id))
+                || d.get(b"K").is_ok_and(|k| names_page(k, pages))
+        }
         _ => false,
+    }
+}
+
+/// Drop the replacement text and title of an element, and of the elements
+/// written inside its kids rather than as objects of their own.
+fn strip_element(d: &mut Dictionary) {
+    for key in [b"ActualText".as_slice(), b"Alt", b"E", b"T"] {
+        d.remove(key);
+    }
+    if let Ok(kids) = d.get_mut(b"K") {
+        strip_kids(kids);
+    }
+}
+
+fn strip_kids(kids: &mut Object) {
+    match kids {
+        Object::Array(a) => a.iter_mut().for_each(strip_kids),
+        Object::Dictionary(d) if d.has(b"S") => strip_element(d),
+        _ => {}
     }
 }
 
@@ -165,6 +186,14 @@ pub fn clear_structure_text(doc: &mut Document, pages: &HashSet<ObjectId>) {
             todo.push(*id);
         }
     }
+    // Kids can also be a list of its own: its elements name a parent, not the list.
+    for obj in doc.objects.values_mut() {
+        if let Object::Array(a) = obj
+            && a.iter().any(|k| names_page(k, pages))
+        {
+            a.iter_mut().for_each(strip_kids);
+        }
+    }
     let mut seen = HashSet::new();
     while let Some(id) = todo.pop() {
         if !seen.insert(id) {
@@ -176,9 +205,7 @@ pub fn clear_structure_text(doc: &mut Document, pages: &HashSet<ObjectId>) {
         if !d.has(b"S") {
             continue;
         }
-        for key in [b"ActualText".as_slice(), b"Alt", b"E", b"T"] {
-            d.remove(key);
-        }
+        strip_element(d);
         if let Ok(parent) = d.get(b"P").and_then(Object::as_reference) {
             todo.push(parent);
         }
@@ -247,9 +274,25 @@ mod tests {
         let first = element(&mut doc, around, Some(ids[0]));
         let second = element(&mut doc, root, Some(ids[1]));
         let loose = element(&mut doc, root, None);
+        let inner = |page: ObjectId| {
+            dictionary! {
+                "S" => "Span",
+                "P" => root,
+                "Pg" => page,
+                "ActualText" => Object::string_literal("secret"),
+            }
+        };
+        let holder = element(&mut doc, root, Some(ids[1]));
+        let nested = inner(ids[0]);
+        doc.get_dictionary_mut(holder).unwrap().set("K", nested);
+        let list = doc.add_object(vec![Object::Dictionary(inner(ids[0]))]);
         clear_structure_text(&mut doc, &HashSet::from([ids[0]]));
         let said = |id| doc.get_dictionary(id).unwrap().has(b"ActualText");
         assert!(!said(first) && !said(around) && !said(loose));
+        for id in [holder, list] {
+            let text = format!("{:?}", doc.get_object(id).unwrap());
+            assert!(!text.contains("ActualText"), "{text}");
+        }
         assert!(
             said(second),
             "the other page keeps its text for screen readers"
