@@ -1,11 +1,12 @@
-import { EngineError, type ModelPackId } from "@pdfvault/engine";
+import { EngineError, today, type ModelPackId } from "@pdfvault/engine";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ShareButton, download } from "../action-panel.tsx";
+import { ConfirmButton } from "../confirm-button.tsx";
 import { Icon } from "../icons.tsx";
 import { ModelPrompt } from "../model-prompt.tsx";
 import { bytes as size } from "../reports.tsx";
 import { runJob } from "../runner.ts";
-import { vault } from "../vault.ts";
+import { storeFailure, vault } from "../vault.ts";
 import { workspace } from "../workspace.ts";
 import { Camera, hasCamera } from "./camera.tsx";
 import { Corners } from "./corners.tsx";
@@ -79,19 +80,21 @@ export function ScanPage() {
     setSaved(false);
     const ctrl = new AbortController();
     abort.current = ctrl;
+    const photos = session.pages.map((p) => p.bytes);
     try {
       const r = await runJob(
         "scan",
-        session.pages.map((p) => p.bytes),
+        photos,
         { filter, pageSize, ocr, corners: JSON.stringify(session.settings()) },
         ocr ? ["render", "ocr"] : [],
         (label, fraction) => setProgress({ label, fraction }),
         ctrl.signal,
       );
-      const name = `scan-${new Date().toISOString().slice(0, 10)}.pdf`;
+      const name = `scan-${today()}.pdf`;
       const bytes = r.files[0]!.bytes;
       const [file] = workspace.add([{ name, bytes, unsaved: true }]);
       setMade({ key: file!.key, name, bytes });
+      session.exported(photos);
     } catch (e) {
       if (e instanceof EngineError && e.code === "model_missing" && e.pack) setNeedsModel(e.pack);
       else if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : String(e));
@@ -162,9 +165,9 @@ export function ScanPage() {
               }}
             />
             {pages.length ? (
-              <button type="button" className="link" onClick={() => session.clear()}>
+              <ConfirmButton className="link" when={session.unsaved} confirm={`Discard ${pages.length} page${pages.length > 1 ? "s" : ""}`} onConfirm={() => session.clear()}>
                 Start over
-              </button>
+              </ConfirmButton>
             ) : null}
           </div>
           {problems.length ? (
@@ -200,9 +203,9 @@ export function ScanPage() {
                       <button type="button" className="icon" onClick={() => session.turn(p.key)} aria-label={`Turn page ${i + 1}`}>
                         <Icon name="rotate-cw" />
                       </button>
-                      <button type="button" className="icon" onClick={() => session.remove(p.key)} aria-label={`Delete page ${i + 1}`}>
+                      <ConfirmButton className="icon" confirm="Delete" onConfirm={() => session.remove(p.key)} aria-label={`Delete page ${i + 1}`}>
                         <Icon name="trash" />
-                      </button>
+                      </ConfirmButton>
                     </div>
                   </li>
                 ))}
@@ -291,7 +294,13 @@ export function ScanPage() {
                             type="button"
                             className="secondary small"
                             disabled={saved}
-                            onClick={() => void vault.add(made.name, "pdf", made.bytes).then(() => setSaved(true))}
+                            onClick={() => {
+                              setError(null);
+                              void vault.add(made.name, "pdf", made.bytes).then(
+                                () => setSaved(true),
+                                (e: unknown) => setError(storeFailure(e)),
+                              );
+                            }}
                           >
                             <Icon name="lock" /> {saved ? "Saved" : "Save to vault"}
                           </button>

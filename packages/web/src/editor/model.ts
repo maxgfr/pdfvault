@@ -207,7 +207,7 @@ export function toOps(doc: Doc, sourceCount: number, fallbackFonts: FontRef[] = 
   return ops;
 }
 
-interface History {
+export interface History {
   past: Doc[];
   present: Doc;
   future: Doc[];
@@ -216,8 +216,8 @@ interface History {
 const LIMIT = 100;
 
 /** Undo and redo over whole-document snapshots. `live` changes skip the history (drags, typing) after a `checkpoint`. */
-export function useHistory(initial: () => Doc) {
-  const [h, setH] = useState<History>(() => ({ past: [], present: initial(), future: [] }));
+export function useHistory(initial: () => Doc, kept?: History) {
+  const [h, setH] = useState<History>(() => kept ?? { past: [], present: initial(), future: [] });
   const commit = useCallback((fn: (d: Doc) => Doc) => setH((s) => ({ past: [...s.past.slice(-LIMIT), s.present], present: fn(s.present), future: [] })), []);
   const live = useCallback((fn: (d: Doc) => Doc) => setH((s) => ({ ...s, present: fn(s.present) })), []);
   const checkpoint = useCallback(() => setH((s) => ({ past: [...s.past.slice(-LIMIT), s.present], present: s.present, future: [] })), []);
@@ -230,5 +230,7 @@ export function useHistory(initial: () => Doc) {
     [],
   );
   const reset = useCallback((d: Doc) => setH({ past: [], present: d, future: [] }), []);
-  return { doc: h.present, commit, live, checkpoint, undo, redo, reset, canUndo: h.past.length > 0, canRedo: h.future.length > 0 };
+  // Clicking into a form field takes a step without changing anything.
+  const changed = h.past.some((d) => d !== h.present);
+  return { all: h, changed, doc: h.present, commit, live, checkpoint, undo, redo, reset, canUndo: h.past.length > 0, canRedo: h.future.length > 0 };
 }

@@ -1,22 +1,20 @@
-import { EngineError, isFontFile, missingCharacters, outputName, type EditReport, type FormField, type PageObject, type Paragraph } from "@pdfvault/engine";
+import { EngineError, isFontFile, missingCharacters, outputName, pdfMarks, type EditReport, type FormField, type PageObject, type Paragraph } from "@pdfvault/engine";
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { download, type InFile } from "../action-panel.tsx";
+import { download } from "../action-panel.tsx";
+import { ConfirmButton } from "../confirm-button.tsx";
 import { Icon } from "../icons.tsx";
+import { explain } from "../messages.ts";
 import { bytes } from "../reports.tsx";
 import { coreReport, runJob, warmUp } from "../runner.ts";
 import { Drop } from "../tool-page.tsx";
-import { vault } from "../vault.ts";
+import { storeFailure, vault } from "../vault.ts";
 import { workspace } from "../workspace.ts";
+import { drafts, release, type Draft, type Source } from "./drafts.ts";
 import { canQueryLocalFonts, findInstalledFonts, findLocalFont, knownInstalledFonts, type ExtraFont, type Family } from "./fonts.ts";
 import { initialDoc, pageEdits, sources, styleOf, toOps, useHistory, moveItem, type Doc, type Item, type SrcPage, type StampImage, type ToolName } from "./model.ts";
 import { PageCanvas, type Style } from "./page-canvas.tsx";
 import { ImagePicker } from "./signature-pad.tsx";
 import { Thumbs } from "./thumbs.tsx";
-
-interface Source extends InFile {
-  /** The workspace file this came from, to put the result back in its place. */
-  from?: string;
-}
 
 interface Info {
   pages: number;
@@ -80,19 +78,25 @@ function drop(d: Doc, id: string): Doc {
 const PREVIEW_DELAY = 350;
 
 export function EditorPage() {
-  const [file, setFile] = useState<Source | null>(() => {
+  // The file asked for, or the edits left behind when the page was left.
+  const [start] = useState((): { file: Source | null; draft?: Draft } => {
     const f = workspace.editing ? workspace.get(workspace.editing) : undefined;
     workspace.editing = null;
-    return f && f.kind === "pdf" ? { key: f.key, name: f.name, bytes: f.bytes, password: f.password, from: f.key } : null;
+    const draft = drafts.take(f?.key);
+    if (draft) return { file: draft.file, draft };
+    return { file: f && f.kind === "pdf" ? { key: f.key, name: f.name, bytes: f.bytes, password: f.password, from: f.key } : null };
   });
-  const [pages, setPages] = useState<SrcPage[] | null>(null);
-  const [fields, setFields] = useState<FormField[]>([]);
-  const [paragraphs, setParagraphs] = useState<Paragraph[]>([]);
-  const [objects, setObjects] = useState<PageObject[]>([]);
+  const draft = start.draft;
+  const [file, setFile] = useState<Source | null>(start.file);
+  const [back, setBack] = useState(Boolean(draft));
+  const [pages, setPages] = useState<SrcPage[] | null>(draft?.pages ?? null);
+  const [fields, setFields] = useState<FormField[]>(draft?.fields ?? []);
+  const [paragraphs, setParagraphs] = useState<Paragraph[]>(draft?.paragraphs ?? []);
+  const [objects, setObjects] = useState<PageObject[]>(draft?.objects ?? []);
   // The engine's rendering of pages with rewritten text or moved objects.
   const [previews, setPreviews] = useState<Record<number, { url: string; key: string; overflow: number }>>({});
   const previewJobs = useRef<Record<number, { key: string; abort: AbortController; timer: ReturnType<typeof setTimeout> }>>({});
-  const [extraFonts, setExtraFonts] = useState<ExtraFont[]>([]);
+  const [extraFonts, setExtraFonts] = useState<ExtraFont[]>(draft?.extraFonts ?? []);
   const [missing, setMissing] = useState<string | null>(null);
   const [needsPassword, setNeedsPassword] = useState(false);
   const [password, setPassword] = useState("");
@@ -102,18 +106,25 @@ export function EditorPage() {
   const [styles, setStyles] = useState(DEFAULT_STYLE);
   const [selected, setSelected] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
-  const [images, setImages] = useState<StampImage[]>([]);
+  const [images, setImages] = useState<StampImage[]>(draft?.images ?? []);
   const [pendingImage, setPendingImage] = useState<number | null>(null);
   const [picker, setPicker] = useState(false);
   const [zoom, setZoom] = useState(100);
   const [fit, setFit] = useState(1);
   const [current, setCurrent] = useState(0);
-  const [result, setResult] = useState<{ name: string; bytes: Uint8Array; report: EditReport } | null>(null);
-  const [saved, setSaved] = useState<"vault" | "files" | null>(null);
-  const history = useHistory(() => initialDoc(0));
+  const [made, setMade] = useState<{ doc: Doc; name: string; bytes: Uint8Array; report: EditReport } | null>(null);
+  const [inVault, setInVault] = useState(false);
+  const [notSaved, setNotSaved] = useState<string | null>(null);
+  // The document as it was when a PDF of it last left the editor.
+  const [safe, setSafe] = useState<Doc | null>(null);
+  const history = useHistory(() => initialDoc(0), draft?.history);
   const { doc, commit, live, checkpoint, undo, redo, reset } = history;
   const column = useRef<HTMLDivElement>(null);
   const abort = useRef<AbortController | null>(null);
+  // A PDF made before the last edit is not this document: what it misses may be a redaction.
+  const result = made?.doc === doc ? made : null;
+  const unsaved = Boolean(pages) && history.changed && doc !== safe;
+  const marks = useMemo(() => (file ? pdfMarks(file.bytes) : null), [file?.bytes]);
   const unlocked = useSyncExternalStore((fn) => vault.subscribe(fn), () => vault.unlocked);
   const pwId = useId();
 
@@ -122,18 +133,33 @@ export function EditorPage() {
     warmUp("render");
     return () => abort.current?.abort();
   }, []);
-  useEffect(() => () => pages?.forEach((p) => p.url && URL.revokeObjectURL(p.url)), [pages]);
-  const imageUrls = useRef<string[]>([]);
-  imageUrls.current = images.map((i) => i.url);
-  useEffect(() => () => imageUrls.current.forEach((u) => URL.revokeObjectURL(u)), []);
+  // Leaving for another page keeps unsaved edits, pictures included; anything else is let go.
+  const left = useRef<{ draft: Draft | null; unsaved: boolean }>({ draft: null, unsaved: false });
+  left.current = { draft: file && pages ? { file, pages, fields, paragraphs, objects, images, extraFonts, history: history.all } : null, unsaved };
+  useEffect(() => {
+    drafts.open = unsaved;
+  }, [unsaved]);
+  useEffect(
+    () => () => {
+      drafts.open = false;
+      const { draft: d, unsaved: keep } = left.current;
+      if (d && keep) drafts.keep(d);
+      else if (d) release(d);
+    },
+    [],
+  );
 
   const open = async (f: Source, pw?: string) => {
     abort.current?.abort();
     abort.current = new AbortController();
+    if (pages) release({ pages, images });
     setFile(f);
     setPages(null);
+    setImages([]);
+    setBack(false);
+    setSafe(null);
     setError(null);
-    setResult(null);
+    setMade(null);
     setNeedsPassword(false);
     const opts = { password: pw || f.password || undefined };
     try {
@@ -173,15 +199,33 @@ export function EditorPage() {
       setEditing(null);
       setCurrent(0);
     } catch (e) {
-      const err = e instanceof EngineError ? e : new EngineError("internal", String(e));
+      const err = explain(e, f.bytes);
       if (err.message === "cancelled") return;
-      if (err.code === "password_required" || err.code === "wrong_password") {
-        setNeedsPassword(true);
-        if (err.code === "wrong_password") setError("That password is not right.");
-      } else setError(err.message);
+      if (err.code === "password_required" || err.code === "wrong_password") setNeedsPassword(true);
+      if (err.code !== "password_required") setError(err.message);
     } finally {
       setProgress(null);
     }
+  };
+
+  const close = () => {
+    abort.current?.abort();
+    if (pages) release({ pages, images });
+    setFile(null);
+    setPages(null);
+    setImages([]);
+    setExtraFonts([]);
+    setPreviews({});
+    setMade(null);
+    setBack(false);
+    setError(null);
+    setMissing(null);
+    setProgress(null);
+    setNeedsPassword(false);
+    setPassword("");
+    setSelected(null);
+    setEditing(null);
+    reset(initialDoc(0));
   };
 
   useEffect(() => {
@@ -216,7 +260,6 @@ export function EditorPage() {
     ? { ...styleOf(typed), size: typed.size ?? typed.look?.size ?? style.size, color: typed.color ?? typed.look?.color ?? style.color }
     : style;
   const redactions = doc.items.filter((i) => i.type === "redact").length;
-  const dirty = history.canUndo;
 
   const setStyle = (patch: Partial<Style> & { auto?: boolean }) => {
     if (!styleTarget) return;
@@ -365,13 +408,6 @@ export function EditorPage() {
     [],
   );
 
-  useEffect(() => {
-    if (!dirty || result) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    addEventListener("beforeunload", warn);
-    return () => removeEventListener("beforeunload", warn);
-  }, [dirty, result]);
-
   const save = async (fonts: ExtraFont[] = extraFonts) => {
     if (!file || !pages) return;
     setEditing(null);
@@ -396,8 +432,9 @@ export function EditorPage() {
         abort.current.signal,
       );
       const out = r.files[0]!;
-      setResult({ name: outputName(file.name, out), bytes: out.bytes, report: r.report as EditReport });
-      setSaved(null);
+      setMade({ doc, name: outputName(file.name, out), bytes: out.bytes, report: r.report as EditReport });
+      setInVault(false);
+      setNotSaved(null);
     } catch (e) {
       const err = e instanceof EngineError ? e : new EngineError("internal", String(e));
       const chars = missingCharacters(err);
@@ -438,6 +475,16 @@ export function EditorPage() {
           <Icon name="back" /> {file?.from ? "Your files" : "All tools"}
         </a>
         <h1>Edit PDF</h1>
+        {file ? (
+          <p className="ed-file">
+            <span className="name" title={file.name}>
+              {file.name}
+            </span>
+            <ConfirmButton when={unsaved} confirm="Close and lose the edits" onConfirm={close}>
+              <Icon name="x" /> Close
+            </ConfirmButton>
+          </p>
+        ) : null}
         {!pages ? <p>Add text, a signature or images, fill forms, comment, redact, and reorder or turn pages. Everything happens in this tab.</p> : null}
       </header>
 
@@ -585,6 +632,21 @@ export function EditorPage() {
           <p className="note ed-hint" aria-live="polite">
             {hint}
           </p>
+          {back ? (
+            <p className="note ed-back" role="status">
+              Your edits are as you left them.
+            </p>
+          ) : null}
+          {marks?.signed ? (
+            <p className="caution ed-caution">
+              This PDF is digitally signed. The PDF you save here is a changed copy, so the signature does not count for it: keep the signed file.
+            </p>
+          ) : null}
+          {marks?.protectedBy ? (
+            <p className="caution ed-caution">
+              This PDF is protected. The PDF you save here is not: it opens without a password, with no restriction. Use Protect with password on it to lock it again.
+            </p>
+          ) : null}
 
           {Object.values(previews).some((p) => p.overflow > 0) ? (
             <p className="note ed-overflow" role="status">
@@ -653,17 +715,33 @@ export function EditorPage() {
                   ? ` · ${result.report.mixed} line${result.report.mixed > 1 ? "s" : ""} kept their font except for characters it did not include`
                   : ""}
               </span>
-              <button type="button" className="primary small" onClick={() => download(result.name, result.bytes)}>
+              <button
+                type="button"
+                className="primary small"
+                onClick={() => {
+                  download(result.name, result.bytes);
+                  setSafe(result.doc);
+                }}
+              >
                 <Icon name="download" /> Download
               </button>
               {unlocked ? (
                 <button
                   type="button"
                   className="secondary small"
-                  disabled={saved === "vault"}
-                  onClick={() => void vault.add(result.name, "pdf", result.bytes).then(() => setSaved("vault"))}
+                  disabled={inVault}
+                  onClick={() =>
+                    void vault.add(result.name, "pdf", result.bytes).then(
+                      () => {
+                        setInVault(true);
+                        setNotSaved(null);
+                        setSafe(result.doc);
+                      },
+                      (e: unknown) => setNotSaved(storeFailure(e)),
+                    )
+                  }
                 >
-                  <Icon name="lock" /> {saved === "vault" ? "Saved" : "Save to vault"}
+                  <Icon name="lock" /> {inVault ? "Saved" : "Save to vault"}
                 </button>
               ) : null}
               <button
@@ -672,12 +750,27 @@ export function EditorPage() {
                 onClick={() => {
                   if (file.from && workspace.get(file.from)) workspace.replace(file.from, result.name, result.bytes);
                   else workspace.add([{ name: result.name, bytes: result.bytes, unsaved: true }]);
+                  setSafe(result.doc);
                   location.hash = "#/";
                 }}
               >
                 {file.from ? "Back to your files with this version" : "Keep working on it"}
               </button>
+              {notSaved ? (
+                <span className="error-text" role="alert">
+                  {notSaved}
+                </span>
+              ) : null}
+              {result.report.redactedPages.length ? (
+                <span className="note">
+                  Redaction cleans the pages. The document's title, its other properties and its bookmarks stay as they were: use Edit metadata if they say too much.
+                </span>
+              ) : null}
             </div>
+          ) : made ? (
+            <p className="note ed-back" role="status">
+              The document has changed since it was saved. Save it again to get a PDF with the latest edits.
+            </p>
           ) : null}
 
           <div className="ed-layout">

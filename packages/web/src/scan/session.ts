@@ -55,6 +55,8 @@ type Listener = () => void;
 class ScanSession {
   #pages: ScanPage[] = [];
   #filter: Filter = "color";
+  /** The pages the last PDF was made from. */
+  #exported: Uint8Array[] = [];
   #listeners = new Set<Listener>();
   /** Bumped on every change to a page, so a slow preview never overwrites a newer one. */
   #generation = new Map<string, number>();
@@ -83,6 +85,15 @@ class ScanSession {
 
   #patch(key: string, patch: Partial<ScanPage>) {
     this.#set(this.#pages.map((p) => (p.key === key ? { ...p, ...patch } : p)));
+  }
+
+  /** Whether a photo, perhaps taken here and kept nowhere else, is in no PDF yet. */
+  get unsaved(): boolean {
+    return this.#pages.some((p) => !this.#exported.includes(p.bytes));
+  }
+
+  exported(photos: Uint8Array[]) {
+    this.#exported = photos;
   }
 
   setFilter(filter: Filter) {
@@ -164,6 +175,7 @@ class ScanSession {
   clear() {
     for (const p of this.#pages) this.#release(p);
     this.#generation.clear();
+    this.#exported = [];
     this.#set([]);
   }
 
