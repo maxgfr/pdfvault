@@ -13,9 +13,11 @@ import {
   modelPackIds,
   outputName,
   packBytes,
+  redactionNotes,
   toolById,
   tools,
   withDefaults,
+  type EditReport,
   type Field,
   type ModelPackId,
   type OfficeReport,
@@ -277,6 +279,7 @@ function summary(tool: Tool, job: Input[], report: unknown, outputs: { path: str
     const more = warnings.length > shown.length ? `\n  … ${warnings.length - shown.length} more (see --json)` : "";
     return `${line}, ${pages} page${pages === 1 ? "" : "s"}${shown.join("")}${more}`;
   }
+  if (tool.id === "edit" && r) return [line, ...redactionNotes(r as Pick<EditReport, "traces">)].join("\n  ");
   return line;
 }
 

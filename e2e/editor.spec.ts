@@ -137,8 +137,11 @@ test("redaction removes the text under the box for good", async ({ page }) => {
   await page.getByRole("button", { name: "Redact" }).click();
   await dragOn(page, 1, [0.02, 0.02], [0.98, 0.4]);
   await expect(page.locator(".ed-redaction")).toContainText("1 redaction");
+  // Said before saving, and again with the result.
+  await expect(page.locator(".ed-redaction")).toContainText("Saving also removes the document's properties");
   const out = await save(page);
   await expect(page.locator(".ed-result")).toContainText("redacted page 1");
+  await expect(page.locator(".ed-result")).toContainText("Also removed: the document's properties");
   const pages = text(out).split("\f");
   expect(pages[0]).not.toContain("Page 1");
   expect(pages[1]).toContain("Page 2");

@@ -209,6 +209,21 @@ describe("edit", () => {
     });
   });
 
+  test("editor: a redacted name leaves the rest of the file too, and the report says so", async () => {
+    const items = [{ type: "redact", page: 0, x: 70, y: 698, w: 300, h: 14 }];
+    const r = await run("edit", [await fixture("traces.pdf")], { ops: JSON.stringify({ items }) });
+    expect(r.report).toMatchObject({
+      redactedPages: [1],
+      traces: { metadata: true, attachments: 2, cleaned: { bookmarks: 1, comments: 2, fields: 1, destinations: 2 }, left: { bookmarks: 3, comments: 2, fields: 0 }, unreadPages: [] },
+    });
+    const path = `${process.env.TMPDIR ?? "/tmp"}/pdfvault-${crypto.randomUUID()}.pdf`;
+    await Bun.write(path, firstPdf(r));
+    const all = Bun.spawnSync(["qpdf", "--qdf", "--object-streams=disable", path, "-"]).stdout.toString("latin1");
+    await Bun.file(path).delete();
+    expect(all).toContain("The party signs the contract");
+    expect(all.toLowerCase()).not.toContain("quillfeather");
+  });
+
   test("editor: a comment under a redaction is not in the file, and the report says so", async () => {
     const at = (x: number) => ({ type: "note", page: 0, x, y: 340, text: `Secret comment at ${x}` });
     const items = [at(110), at(400), { type: "redact", page: 0, x: 100, y: 300, w: 100, h: 50 }];

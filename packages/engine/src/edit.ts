@@ -170,6 +170,31 @@ export interface PageObject {
   h: number;
 }
 
+/** Places outside of the pages that hold text. */
+export interface TracePlaces {
+  bookmarks: number;
+  comments: number;
+  fields: number;
+  /** Names links go by (named destinations). */
+  destinations: number;
+  /** Scripts, layers, page labels, link addresses, alternative text… */
+  other: number;
+}
+
+/** What a redaction did outside of the pages. */
+export interface Traces {
+  /** The document had properties (title, author…): they are gone. */
+  metadata: boolean;
+  /** Attached files, gone. */
+  attachments: number;
+  /** Places that held a redacted word and no longer do. */
+  cleaned: TracePlaces;
+  /** Places that hold text and stay. */
+  left: TracePlaces;
+  /** Pages (1-based) with a box whose text could not be read: nothing was looked for in its name. */
+  unreadPages: number[];
+}
+
 export interface EditReport {
   pages: number;
   blanks: number;
@@ -190,6 +215,8 @@ export interface EditReport {
   /** Pages of the output with redactions (1-based), and those that had to become images. */
   redactedPages: number[];
   flattenedPages: number[];
+  /** Only with redactions. */
+  traces?: Traces;
 }
 
 /** First baseline of a text item, in font sizes below its top (matches the Rust side). */
@@ -206,6 +233,44 @@ export function parseEdits(json: string): EditOps {
   }
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new EngineError("invalid_option", "the edits must be a JSON object");
   return v as EditOps;
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const listed = (parts: string[]) => (parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : (parts[0] ?? ""));
+
+const placesOf = (p: TracePlaces) =>
+  [
+    p.bookmarks ? count(p.bookmarks, "bookmark") : "",
+    p.comments ? count(p.comments, "comment") : "",
+    p.fields ? count(p.fields, "form field") : "",
+    p.destinations ? count(p.destinations, "link name") : "",
+    p.other ? count(p.other, "other place") : "",
+  ].filter(Boolean);
+
+/** What saving redactions does outside of the boxes: said before it is done. */
+export const REDACTION_SCOPE =
+  "Saving also removes the document's properties (title, author, keywords) and every file attached to it, and takes the redacted words out of its bookmarks, comments, form values and link names.";
+
+/** What a redaction did outside of the pages, and what is left for the user to check. */
+export function redactionNotes(report: Pick<EditReport, "traces">): string[] {
+  const t = report.traces;
+  if (!t) return [];
+  const notes: string[] = [];
+  const removed = [t.metadata ? "the document's properties (title, author, dates)" : "", t.attachments ? count(t.attachments, "attached file") : ""].filter(Boolean);
+  if (removed.length) notes.push(`Also removed: ${listed(removed)}.`);
+  const cleaned = placesOf(t.cleaned);
+  if (cleaned.length) notes.push(`Redacted words also taken out of ${listed(cleaned)}.`);
+  const left = placesOf(t.left);
+  if (t.unreadPages.length) {
+    const pages = `page${t.unreadPages.length > 1 ? "s" : ""} ${listed(t.unreadPages.map(String))}`;
+    notes.push(
+      `Check before you send it: the text under a box of ${pages} could not be read (a scan, a drawing or an empty spot), so it was not looked for elsewhere in the file.` +
+        (left.length ? ` Read the ${listed(left)} it still has.` : ""),
+    );
+  } else if (left.length) {
+    notes.push(`Still in the file: ${listed(left)}. They keep a redacted word that a page still shows, and initials or another spelling are not recognised: read them before you send it.`);
+  }
+  return notes;
 }
 
 /** Redaction boxes grouped by page, as render `redact-check` takes them. */

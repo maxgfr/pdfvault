@@ -835,7 +835,7 @@ export const tools: Tool[] = [
         progress?.(steps - 1, steps, "Arranging the pages");
         bytes = (await engine.core("arrange", [bytes], { order: order.map((p) => ({ page: p.page, rotate: p.rotate ?? 0 })) })).files[0]!.bytes;
       }
-      const { flatten: _, ...rest } = edited.report;
+      const { flatten, traces, ...rest } = edited.report;
       // Where these pages (1-based) are in the output: moved, repeated or left out.
       const placed = (pages: number[]) => (order ? order.flatMap((p, i) => (pages.includes(p.page + 1) ? [i + 1] : [])) : pages);
       const report: EditReport = {
@@ -844,6 +844,12 @@ export const tools: Tool[] = [
         redactedPages: placed(boxes.map((b) => b.page + 1)),
         flattenedPages: placed(flattenedPages),
       };
+      if (traces) {
+        // A page the second reading doubted had text the first one did not see.
+        const missed = flattenedPages.filter((p) => !flatten.includes(p - 1));
+        const unread = [...new Set([...traces.unreadPages, ...missed])].sort((a, b) => a - b);
+        report.traces = { ...traces, unreadPages: placed(unread) };
+      }
       return { files: [{ suffix: "edited", ext: "pdf", bytes }], report };
     },
   },

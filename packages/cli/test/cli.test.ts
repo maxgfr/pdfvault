@@ -12,7 +12,7 @@ let dir: string;
 
 beforeAll(async () => {
   dir = await realpath(await mkdtemp(join(tmpdir(), "pdfvault-cli-")));
-  for (const f of ["text-3.pdf", "text-5.pdf", "photo.pdf", "corrupt.pdf", "photo.jpg", "locked.pdf", "notes.md", "sample.docx", "sample.xlsx", "sample.pptx", "legacy.doc"]) {
+  for (const f of ["text-3.pdf", "text-5.pdf", "traces.pdf", "photo.pdf", "corrupt.pdf", "photo.jpg", "locked.pdf", "notes.md", "sample.docx", "sample.xlsx", "sample.pptx", "legacy.doc"]) {
     await cp(`${fixtures}/${f}`, `${dir}/${f}`);
   }
 });
@@ -220,6 +220,16 @@ describe("running", () => {
     expect(cli(["edit", "text-3.pdf", "--ops", "@missing.json"]).code).toBe(2);
     expect(cli(["edit", "photo.jpg", "--ops", "{}"]).err).toContain("is not a PDF");
     expect(cli(["edit", "--help"]).out).toContain("pdfvault edit <pdf> [image or font file...]");
+  });
+
+  test("edit says what a redaction removed elsewhere and what is left to check", () => {
+    const redact = (box: object) => JSON.stringify({ items: [{ type: "redact", page: 0, ...box }] });
+    const name = cli(["edit", "traces.pdf", "--ops", redact({ x: 70, y: 698, w: 300, h: 14 }), "-o", "clean.pdf"]);
+    expect(name.code).toBe(0);
+    expect(name.err).toContain("2 attached files");
+    expect(name.err).toContain("Still in the file: 3 bookmarks and 2 comments");
+    const picture = cli(["edit", "photo.pdf", "--ops", redact({ x: 80, y: 80, w: 60, h: 60 }), "-o", "dark.pdf"]);
+    expect(picture.err).toContain("the text under a box of page 1 could not be read");
   });
 
   test("edit keeps a line in its font: the installed copy, else the subset plus a close font", () => {

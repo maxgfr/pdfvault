@@ -1,4 +1,4 @@
-import { EngineError, isFontFile, missingCharacters, outputName, pdfMarks, type EditReport, type FormField, type PageObject, type Paragraph } from "@pdfvault/engine";
+import { EngineError, REDACTION_SCOPE, isFontFile, missingCharacters, outputName, pdfMarks, redactionNotes, type EditReport, type FormField, type PageObject, type Paragraph } from "@pdfvault/engine";
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { download } from "../action-panel.tsx";
 import { ConfirmButton } from "../confirm-button.tsx";
@@ -771,11 +771,11 @@ export function EditorPage() {
                   {notSaved}
                 </span>
               ) : null}
-              {result.report.redactedPages.length ? (
-                <span className="note">
-                  Redaction cleans the pages. The document's title, its other properties, its bookmarks and the files attached to it stay as they were: use Edit metadata if they say too much.
+              {redactionNotes(result.report).map((note) => (
+                <span key={note} className="note">
+                  {note}
                 </span>
-              ) : null}
+              ))}
             </div>
           ) : made ? (
             <p className="note ed-back" role="status">
@@ -837,6 +837,9 @@ export function EditorPage() {
                     {doc.redaction === "flatten"
                       ? "those pages become images when saved."
                       : "what is under the boxes is deleted from the file; the rest of the page stays as it is, text included."}
+                  </p>
+                  <p className="note">
+                    {REDACTION_SCOPE} Words in a scan or a drawing cannot be read, so they are not looked for: the result says what is left to check.
                   </p>
                   <label className="check">
                     <input

@@ -1,5 +1,5 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { pdfMarks, toolById, type Engine } from "../src/index.ts";
+import { pdfMarks, redactionNotes, toolById, type Engine, type Traces } from "../src/index.ts";
 import { engine, fixture } from "./loader.ts";
 
 const pdf = (body: string, end = "startxref\n9\n%%EOF\n") => new TextEncoder().encode(`%PDF-1.7\n${body}\n${end}`);
@@ -83,4 +83,33 @@ test("the default date of a header is the user's day, not the one in Greenwich",
     else process.env.TZ = before;
   }
   expect(sent.date).toBe("2026-03-02");
+});
+
+test("a redaction says what it did outside of the pages and what is left to read", () => {
+  const none = { bookmarks: 0, comments: 0, fields: 0, destinations: 0, other: 0 };
+  const notes = (t: Partial<Traces>) =>
+    redactionNotes({ traces: { metadata: false, attachments: 0, cleaned: none, left: none, unreadPages: [], ...t } }).join("\n");
+  expect(redactionNotes({})).toEqual([]);
+  expect(notes({})).toBe("");
+  expect(notes({ metadata: true, attachments: 2 })).toContain("properties (title, author, dates) and 2 attached files");
+  expect(notes({ cleaned: { ...none, bookmarks: 1, comments: 3, other: 1 } })).toContain("1 bookmark, 3 comments and 1 other place");
+  expect(notes({ left: { ...none, fields: 1 } })).toContain("Still in the file: 1 form field.");
+  const unread = notes({ unreadPages: [2, 5], left: { ...none, bookmarks: 4 } });
+  expect(unread).toContain("pages 2 and 5 could not be read");
+  expect(unread).toContain("Read the 4 bookmarks");
+});
+
+test("a page only the second reading doubts counts as unread, where it is in the output", async () => {
+  const none = { bookmarks: 0, comments: 0, fields: 0, destinations: 0, other: 0 };
+  const traces = { metadata: true, attachments: 0, cleaned: none, left: none, unreadPages: [1] };
+  const file = { files: [{ suffix: "", ext: "pdf", bytes: new Uint8Array() }] };
+  const fake = {
+    core: async (op: string) => ({ ...file, report: op === "edit" ? { pages: 3, redactedPages: [1, 2, 3], flatten: [1], traces } : { fonts: [], wanted: [] } }),
+    render: async () => ({ ...file, report: { flattenedPages: [2, 3] } }),
+  } as unknown as Engine;
+  const items = [0, 1, 2].map((page) => ({ type: "redact", page, x: 0, y: 0, w: 9, h: 9 }));
+  const order = [{ page: 2 }, { page: 1 }, { page: 0 }];
+  const r = await toolById.get("edit")!.run(fake, [new Uint8Array()], { ops: JSON.stringify({ items, order }) });
+  // Page 2 was already given up on by the first reading, which said what it read there.
+  expect(r.report).toMatchObject({ traces: { metadata: true, unreadPages: [1, 3] } });
 });

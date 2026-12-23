@@ -1486,6 +1486,9 @@ pre {
 .ed-result .name {
   font-weight: 600;
 }
+.ed-result .note {
+  flex-basis: 100%;
+}
 .ed-back,
 .ed-caution {
   margin: 0 0 12px;
