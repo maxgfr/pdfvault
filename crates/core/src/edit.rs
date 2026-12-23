@@ -76,6 +76,9 @@ pub struct EditOptions {
     /// changed line whose embedded subset lacks a character is redrawn in
     /// the copy whose PostScript name matches its font.
     pub substitutes: Vec<Substitute>,
+    /// The pages (0-based) [`crate::pages::arrange`] will keep, when it leaves
+    /// some out: a redacted word is not on show because a page it drops says it.
+    pub kept: Option<Vec<usize>>,
 }
 
 /// A font file among the attachments standing for the PDF font `name`
@@ -2025,7 +2028,12 @@ pub fn edit(inputs: &[Vec<u8>], o: &EditOptions) -> Result<(Vec<u8>, EditReport)
             .filter(|(p, id)| !doc.objects.contains_key(id) || report.flatten.contains(p))
             .count();
         redact::forget_undrawn(&mut doc, drawn);
-        report.traces = Some(traces::clean(&mut doc, redacted, &boxes)?);
+        report.traces = Some(traces::clean(
+            &mut doc,
+            redacted,
+            &boxes,
+            o.kept.as_deref(),
+        )?);
     }
     let out = pdf::save(&mut doc)?;
     if o.flatten_fields {
@@ -2811,6 +2819,21 @@ mod tests {
         let (out, _) = edit(&[fixtures::traces_pdf()], &parse(&json)).unwrap();
         assert!(!read(&out, 0).contains("buyer"));
         assert!(fixtures::all_text(&out).contains("Terms and the rest"));
+    }
+
+    #[test]
+    fn a_page_left_out_afterwards_keeps_no_word_on_show() {
+        // Page 2, the only other one to say "party", is dropped by the same edit.
+        let json = fixtures::TRACES_NAME
+            .replace("698", "680")
+            .replace("14 }", "32 }");
+        let note = r#"{ "kept": [0], "items": [
+            { "type": "note", "page": 0, "x": 400, "y": 340, "text": "Ask the Party" },"#;
+        let json = json.replacen(r#"{ "items": ["#, note, 1);
+        let (out, _) = edit(&[fixtures::traces_pdf()], &parse(&json)).unwrap();
+        let said = fixtures::all_text(&out);
+        assert!(said.contains("Ask \u{2588}\u{2588}\u{2588}"), "{said}");
+        assert!(!said.contains("Party"));
     }
 
     #[test]

@@ -694,11 +694,13 @@ fn left(doc: &mut Document) -> Places {
 
 /// Clean the document of what `redacted` holds, once the pages are done.
 /// `boxes` are those of each page: where text is still in a page about to
-/// become an image, what lies under them is not there to be read.
+/// become an image, what lies under them is not there to be read. Pages not in
+/// `kept` are about to leave the document: nobody will read them.
 pub fn clean(
     doc: &mut Document,
     redacted: Redacted,
     boxes: &BTreeMap<usize, Vec<[f32; 4]>>,
+    kept: Option<&[usize]>,
 ) -> Result<Traces> {
     let Redacted {
         secret,
@@ -747,6 +749,9 @@ pub fn clean(
     for (index, id) in pdf::page_ids(doc).into_iter().enumerate() {
         if secret.is_empty() {
             break;
+        }
+        if kept.is_some_and(|k| !k.contains(&index)) {
+            continue;
         }
         let page = interp::interpret(doc, id);
         let boxes = boxes.get(&index).map(Vec::as_slice).unwrap_or_default();

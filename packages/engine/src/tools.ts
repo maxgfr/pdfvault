@@ -816,6 +816,7 @@ export const tools: Tool[] = [
         ...edits,
         bundled,
         substitutes,
+        kept: order?.map((p) => p.page),
         ...pw(o),
       });
       let bytes = edited.files[0]!.bytes;

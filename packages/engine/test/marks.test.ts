@@ -69,6 +69,18 @@ test("redacted pages are named where they are in the output", async () => {
   expect(await report([2, 1, 3, 2])).toMatchObject({ pages: 4, redactedPages: [1, 4], flattenedPages: [1, 4] });
 });
 
+test("an edit is told which pages the order leaves out: their words are not on show", async () => {
+  const given: Record<string, unknown>[] = [];
+  const fake = {
+    core: async (op: string, _: Uint8Array[], options: Record<string, unknown>) => {
+      if (op === "edit") given.push(options);
+      return { files: [{ suffix: "", ext: "pdf", bytes: new Uint8Array() }], report: { pages: 3, flatten: [], fonts: [], wanted: [] } };
+    },
+  } as unknown as Engine;
+  for (const order of [undefined, [{ page: 2 }, { page: 0, rotate: 90 }]]) await toolById.get("edit")!.run(fake, [new Uint8Array()], { ops: JSON.stringify({ order }) });
+  expect(given.map((o) => o.kept)).toEqual([undefined, [2, 0]]);
+});
+
 test("the default date of a header is the user's day, not the one in Greenwich", async () => {
   const before = process.env.TZ;
   process.env.TZ = "Pacific/Kiritimati";
