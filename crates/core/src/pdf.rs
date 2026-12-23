@@ -283,15 +283,18 @@ pub fn append_content(doc: &mut Document, page: ObjectId, ops: Vec<u8>) -> Resul
     let mut tail_stream = Stream::new(Dictionary::new(), tail);
     let _ = tail_stream.compress();
     let after = doc.add_object(tail_stream);
-    let dict = doc.get_dictionary_mut(page)?;
-    let mut contents: Vec<Object> = match dict.get(b"Contents") {
+    let mut contents: Vec<Object> = match doc.get_dictionary(page)?.get(b"Contents") {
         Ok(Object::Array(a)) => a.clone(),
-        Ok(o @ Object::Reference(_)) => vec![o.clone()],
+        // A reference to the list itself: a list inside a list is not valid.
+        Ok(o @ Object::Reference(_)) => match resolve(doc, o) {
+            Object::Array(a) => a.clone(),
+            _ => vec![o.clone()],
+        },
         _ => vec![],
     };
     contents.insert(0, Object::Reference(before));
     contents.push(Object::Reference(after));
-    dict.set("Contents", contents);
+    doc.get_dictionary_mut(page)?.set("Contents", contents);
     Ok(())
 }
 
@@ -385,6 +388,24 @@ mod tests {
         assert!(parse_ranges("0", 6).is_err());
         assert!(parse_ranges("7", 6).is_err());
         assert!(parse_ranges("x", 6).is_err());
+    }
+
+    #[test]
+    fn content_listed_by_reference_stays_one_list() {
+        let mut doc = load(&crate::fixtures::text_pdf(1), None).unwrap();
+        let page = page_ids(&doc)[0];
+        let content = doc.get_dictionary(page).unwrap().get(b"Contents").unwrap();
+        let list = Object::Array(vec![content.clone()]);
+        let list = doc.add_object(list);
+        doc.get_dictionary_mut(page).unwrap().set("Contents", list);
+        append_content(&mut doc, page, b"0 0 9 9 re f".to_vec()).unwrap();
+        let out = save(&mut doc).unwrap();
+        crate::testutil::qpdf_check(&out);
+        let doc = load(&out, None).unwrap();
+        let page = doc.get_dictionary(page_ids(&doc)[0]).unwrap();
+        let parts = page.get(b"Contents").unwrap().as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert!(parts.iter().all(|p| resolve(&doc, p).as_stream().is_ok()));
     }
 
     #[test]
