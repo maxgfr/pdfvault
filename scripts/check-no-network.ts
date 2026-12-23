@@ -7,13 +7,21 @@ import { join, relative } from "node:path";
 
 const dist = process.argv[2] ?? "packages/web/dist";
 
-// Hosts that may appear as inert strings, each with the reason it is safe.
-const ALLOWED_HOSTS: [string, string][] = [
+const ABOUT = /^about\/(?:fr\/)?index\.html$/;
+// The pages that carry a description for search engines.
+const DESCRIBED = /^(?:about\/(?:fr\/)?)?index\.html$/;
+
+// Hosts that may appear as inert strings, each with the reason it is safe,
+// and the files they may appear in when that is narrower than every file.
+const ALLOWED_HOSTS: [string, string, RegExp?][] = [
   ["react.dev", "React's minified-error decoder URL inside thrown Error messages"],
   ["www.w3.org", "SVG/XHTML namespace URIs, never dereferenced"],
   ["pdfvault.maxgfr.fr", "the site's own canonical address in a <link rel=canonical>"],
   ["maxgfr.github.io", "the site's old address: move.html opens a window there, on a click, to copy the data kept there"],
   ["github.com", "the 'Source' links: anchors the user chooses to follow, not requests"],
+  ["schema.org", "the vocabulary named by the JSON-LD that describes the site to search engines: data, never requested", DESCRIBED],
+  ["maxgfr.fr", "the author's site: named in the same JSON-LD, linked from the about pages", DESCRIBED],
+  ...["pixvault", "veil", "sealoffice"].map((app): [string, string, RegExp] => [`${app}.maxgfr.fr`, "a link to another app of the author, at the foot of the about pages", ABOUT]),
   ["www.idpf.org", "EPUB XML namespace, a string written into generated books"],
   ["purl.org", "Dublin Core namespace, a string written into generated books"],
   ["ns.adobe.com", "XMP namespace strings inside the PDF engine"],
@@ -34,7 +42,8 @@ async function* walk(dir: string): AsyncGenerator<string> {
   }
 }
 
-const allowed = new Set(ALLOWED_HOSTS.map(([h]) => h));
+const allowed = new Map(ALLOWED_HOSTS.map(([h, , files]) => [h, files]));
+const allowedIn = (host: string, rel: string) => allowed.has(host) && (allowed.get(host)?.test(rel) ?? true);
 const problems: string[] = [];
 let scanned = 0;
 for await (const path of walk(dist)) {
@@ -53,7 +62,7 @@ for await (const path of walk(dist)) {
   const text = new TextDecoder("latin1").decode(bytes);
   for (const m of text.matchAll(URL_RE)) {
     const host = m[1]!.toLowerCase();
-    if (!allowed.has(host)) problems.push(`${rel}: external URL ${m[0]}`);
+    if (!allowedIn(host, rel)) problems.push(`${rel}: external URL ${m[0]}`);
   }
   for (const m of text.matchAll(FETCH_LITERAL)) problems.push(`${rel}: network call to a literal URL: ${m[0]}`);
 }

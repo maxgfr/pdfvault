@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>About pdfvault, PDF tools that keep your files at home</title>
+<meta name="description" content="What pdfvault can do with a PDF, a scan or an Office file, how it works without sending anything, what it downloads, and what it cannot do. Free and open source.">
+<link rel="canonical" href="https://pdfvault.maxgfr.fr/about/">
+<link rel="alternate" hreflang="en" href="https://pdfvault.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://pdfvault.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://pdfvault.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="pdfvault">
+<meta property="og:title" content="About pdfvault, PDF tools that keep your files at home">
+<meta property="og:description" content="What pdfvault can do with a PDF, a scan or an Office file, how it works without sending anything, what it downloads, and what it cannot do. Free and open source.">
+<meta property="og:url" content="https://pdfvault.maxgfr.fr/about/">
+<meta property="og:image" content="https://pdfvault.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"pdfvault","url":"https://pdfvault.maxgfr.fr/","description":"What pdfvault can do with a PDF, a scan or an Office file, how it works without sending anything, what it downloads, and what it cannot do. Free and open source.","image":"https://pdfvault.maxgfr.fr/og.png","applicationCategory":"BusinessApplication","operatingSystem":"Any","inLanguage":["en"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/pdfvault","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../icon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#0e6b5c;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#0e6b5c 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../icon.svg" alt="" width="40" height="40"><a class="name" href="../">pdfvault</a><a class="lang" hreflang="fr" lang="fr" href="fr/">En français</a></header>
+<main>
+<h1>Do what you need with a PDF, and keep it to yourself</h1>
+<p>A payslip to shrink, a contract to sign, three scans to join. pdfvault does this in the browser tab. The file is read from your disk into memory, changed there, and given back as a download. There is no account and no server to send it to.</p>
+<p>Start from your files. Drop some PDFs, photos or Office documents, and the page offers the tools that fit them.</p>
+<p><a class="open" href="../">Open pdfvault</a></p>
+<h2>What you can do</h2>
+<ul>
+<li>Compress a PDF, with four levels from lossless to very small. If the result is not smaller, you get your original back.</li>
+<li>Merge, split, reorder, rotate or delete pages, and combine PDFs, images and Office files into one document.</li>
+<li>Change the text of an existing PDF, add text, draw, highlight, fill in a form, place your signature.</li>
+<li>Redact. What lies under the box is removed from the page, the text and the pixels, and the rest normally stays selectable.</li>
+<li>Protect a file with a password (AES-256), or remove a password you know.</li>
+<li>Turn Word, Excel and PowerPoint files into PDF, a PDF into Markdown, text, EPUB or images, or a PDF into PDF/A-2b for archiving.</li>
+<li>Compress, resize, convert or crop images, and remove their location.</li>
+</ul>
+<h2>Scanning with a phone</h2>
+<p>Open the site on a phone and photograph each page. The sheet is found, straightened and cleaned, and you can move its corners when the detection is wrong. The result is a PDF you can share. With text recognition, it is also searchable.</p>
+<h2>What gets downloaded</h2>
+<p>The app is kept in your browser after the first visit and then works offline. Some parts arrive the first time you need them, such as the Office converter. Text recognition needs a model of 31 MB, which pdfvault asks about before downloading it from its own site.</p>
+<p>Nothing is stored unless you turn on the vault, which keeps files in this browser, encrypted with your passphrase. Without that passphrase they cannot be recovered.</p>
+<h2>Limits</h2>
+<ul>
+<li>The signature is a picture on the page. It is not a certified electronic signature.</li>
+<li>Changing a digitally signed PDF breaks its signature, and pdfvault tells you when that happens.</li>
+<li>Redaction does not touch the title, the properties, the bookmarks or the attachments. Clear the metadata separately.</li>
+<li>Office files are laid out again, so lines and pages may break elsewhere than in Word. The old .doc, .xls and .ppt formats are not read.</li>
+<li>When you change a paragraph, what is below it does not move.</li>
+<li>Text recognition covers 50 languages, in Latin letters, Chinese and Japanese. It does not read vertical text.</li>
+</ul>
+<h2>Questions</h2>
+<h3>How do I know nothing is sent?</h3>
+<p>The page carries a rule that forbids the browser from contacting any other site. Open the network tab of your browser while you work, or cut the connection after the first visit.</p>
+<h3>Can I edit a scanned PDF?</h3>
+<p>A scan is a picture, so there is no text to change. You can write over it, or run text recognition to search and copy its words.</p>
+<h3>Which compression level should I pick?</h3>
+<p>Start with balanced. Lossless suits text and slides. The extreme level turns pages into images, so the text can no longer be selected.</p>
+<h3>Can I automate it?</h3>
+<p>Yes. The same engine exists as a command line tool for macOS, Linux and Windows, and gives the same files as the site.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/pdfvault">Source code on GitHub</a>. Made by <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Other apps: <a href="https://pixvault.maxgfr.fr/">pixvault</a>, <a href="https://veil.maxgfr.fr/">Veil</a>, <a href="https://sealoffice.maxgfr.fr/">sealoffice</a>.</p>
+</footer>
+</body>
+</html>

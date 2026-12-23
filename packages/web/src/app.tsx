@@ -46,7 +46,7 @@ export function App() {
   const main = useRef<HTMLElement>(null);
   useEffect(() => {
     const titles: Record<string, string> = { vault: "Vault", view: "PDF viewer", edit: "Edit PDF", scan: "Scan documents", privacy: "Privacy" };
-    document.title = tool ? `${tool.title} · pdfvault` : titles[route] ? `${titles[route]} · pdfvault` : "pdfvault: private PDF tools";
+    document.title = tool ? `${tool.title} · pdfvault` : titles[route] ? `${titles[route]} · pdfvault` : "pdfvault: edit, compress, merge and sign PDF files, no upload";
   }, [tool, route]);
 
   return (
@@ -120,7 +120,8 @@ export function App() {
           Also a CLI: <code>bunx pdfvault compress file.pdf</code> ·{" "}
           <a href="https://github.com/maxgfr/pdfvault" rel="noopener noreferrer">
             Source
-          </a>
+          </a>{" "}
+          · <a href="./about/">About pdfvault</a>
         </p>
       </footer>
     </>
