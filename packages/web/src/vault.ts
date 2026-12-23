@@ -109,19 +109,19 @@ async function tx<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectS
 }
 
 /**
- * Look at the header and write, in one transaction: another tab cannot create,
- * replace or wipe the vault in between. `write` throws to write nothing.
+ * Look at the header, then read or write, in one transaction: another tab
+ * cannot create, replace or wipe the vault in between. `act` throws to do nothing.
  */
-async function withHeader(write: (header: unknown, t: IDBTransaction) => void): Promise<void> {
+async function withHeader(mode: IDBTransactionMode, act: (header: unknown, t: IDBTransaction) => void): Promise<void> {
   const db = await idb();
   try {
     await new Promise<void>((resolve, reject) => {
-      const t = db.transaction(["header", "files"], "readwrite");
+      const t = db.transaction(["header", "files"], mode);
       let refused: unknown;
       const read = t.objectStore("header").get("header");
       read.onsuccess = () => {
         try {
-          write(read.result, t);
+          act(read.result, t);
         } catch (e) {
           refused = e;
           t.abort();
@@ -137,6 +137,14 @@ async function withHeader(write: (header: unknown, t: IDBTransaction) => void): 
 }
 
 const sameBytes = (a: Uint8Array, b: unknown) => b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** Whether the vault on this device is no longer the one of `salt`: wiped, or made again, in another tab. */
+function replaced(header: unknown, salt: Uint8Array): boolean {
+  const h = (header ?? {}) as Partial<Record<keyof Header, unknown>>;
+  // A damaged salt tells nothing: the files may still be the ones this tab's key opens.
+  if (h.v === FORMAT_VERSION && !(h.salt instanceof Uint8Array && h.salt.length === 16)) return false;
+  return h.v !== FORMAT_VERSION || !sameBytes(salt, h.salt);
+}
 
 /** What to tell the user when a file could not be kept in the vault. */
 export function storeFailure(e: unknown): string {
@@ -231,7 +239,7 @@ class Vault {
     const salt = await newSalt();
     const key = await runKdf(passphrase, salt);
     const header: Header = { v: FORMAT_VERSION, salt, verifier: await makeVerifier(key) };
-    await withHeader((old, t) => {
+    await withHeader("readwrite", (old, t) => {
       // Another tab may have created one while the key was derived.
       refuse(stateOf(old));
       // A vault in an earlier format cannot be opened any more, and the page says so: start clean.
@@ -286,24 +294,40 @@ class Vault {
       meta: await sealJson(key, label(`meta:${id}`), file),
       data: await seal(key, label(`data:${id}`), bytes),
     };
-    try {
-      await withHeader((header, t) => {
-        // Sealed with this tab's key: in a vault made since, nobody could open it.
-        if (!salt || stateOf(header) !== "ready" || !sameBytes(salt, (header as Header).salt)) throw new VaultReplaced();
-        t.objectStore("files").put(stored);
-      });
-    } catch (e) {
-      if (e instanceof VaultReplaced) this.lock();
-      throw e;
-    }
+    // Sealed with this tab's key: in a vault made since, or whose header is damaged, nobody could open it.
+    await this.#files("readwrite", (s) => s.put(stored), salt, (header) => stateOf(header) === "ready");
     this.#emit();
     return file;
+  }
+
+  /**
+   * Ask the vault's files something, once sure they are the ones this tab's key
+   * opens. When they are not, the tab locks: the files of the vault made since
+   * would all look damaged here, and be offered for deletion.
+   */
+  async #files<T>(
+    mode: IDBTransactionMode,
+    ask: (files: IDBObjectStore) => IDBRequest<T>,
+    salt = this.#salt,
+    fit: (header: unknown) => boolean = () => true,
+  ): Promise<T> {
+    let answer: IDBRequest<T> | undefined;
+    try {
+      await withHeader(mode, (header, t) => {
+        if (!salt || replaced(header, salt) || !fit(header)) throw new VaultReplaced();
+        answer = ask(t.objectStore("files"));
+      });
+    } catch (e) {
+      if (e instanceof VaultReplaced && this.#salt === salt) this.lock();
+      throw e;
+    }
+    return answer!.result;
   }
 
   /** The files, newest first, and the ids of those that cannot be read: one of them must not hide the others. */
   async contents(): Promise<{ files: VaultFile[]; unreadable: string[] }> {
     const key = this.#need();
-    const all = await tx<unknown[]>("files", "readonly", (s) => s.getAll());
+    const all = await this.#files<unknown[]>("readonly", (s) => s.getAll());
     const files: VaultFile[] = [];
     const unreadable: string[] = [];
     for (const record of all) {
@@ -325,7 +349,7 @@ class Vault {
 
   async read(id: string): Promise<Uint8Array> {
     const key = this.#need();
-    const f = current<StoredFile>(await tx<unknown>("files", "readonly", (s) => s.get(id)));
+    const f = current<StoredFile>(await this.#files<unknown>("readonly", (s) => s.get(id)));
     if (!f) throw new Error("this file is no longer in the vault");
     try {
       return await open(key, label(`data:${id}`), f.data);
@@ -336,7 +360,7 @@ class Vault {
 
   async remove(id: string): Promise<void> {
     this.#need();
-    await tx("files", "readwrite", (s) => s.delete(id));
+    await this.#files("readwrite", (s) => s.delete(id));
     this.#emit();
   }
 

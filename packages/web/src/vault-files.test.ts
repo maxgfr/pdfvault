@@ -66,6 +66,40 @@ test("a file is not put into a vault another tab wiped and made again", async ()
   expect(a.unlocked).toBe(false);
 });
 
+test("the files of a vault made in another tab are not taken for damaged ones, nor deleted", async () => {
+  const opened = async () => {
+    idb.stores = { header: new Map(), files: new Map() };
+    const [a, b] = [await tab(), await tab()];
+    await a.create(PASS);
+    const mine = await a.add("mine.pdf", "pdf", data("mine"));
+    idb.stores = { header: new Map(), files: new Map() };
+    await b.create("another passphrase");
+    const theirs = await b.add("theirs.pdf", "pdf", data("theirs"));
+    return { a, b, mine, theirs };
+  };
+  for (const ask of [
+    (v: Awaited<ReturnType<typeof opened>>) => v.a.contents(),
+    (v: Awaited<ReturnType<typeof opened>>) => v.a.remove(v.theirs.id),
+    (v: Awaited<ReturnType<typeof opened>>) => v.a.read(v.mine.id),
+  ]) {
+    const v = await opened();
+    await expect(ask(v)).rejects.toThrow("wiped or replaced");
+    expect(v.a.unlocked).toBe(false);
+    expect(text(await v.b.read(v.theirs.id))).toBe("theirs");
+  }
+});
+
+test("the tab that has the vault open still reads it when its header gets damaged", async () => {
+  const vault = await tab();
+  await vault.create(PASS);
+  const f = await vault.add("a.pdf", "pdf", data("a"));
+  const header = idb.stores.header!.get("header") as object;
+  idb.stores.header!.set("header", { ...header, salt: "gone" });
+  expect(text(await vault.read(f.id))).toBe("a");
+  // But nothing more goes in: no passphrase would open it again.
+  await expect(vault.add("b.pdf", "pdf", data("b"))).rejects.toThrow();
+});
+
 test("a wrong passphrase, a damaged vault and another version are three different answers", async () => {
   const vault = await tab();
   await vault.create(PASS);

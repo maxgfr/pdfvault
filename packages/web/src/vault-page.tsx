@@ -22,7 +22,10 @@ export function VaultPage() {
     return vault.subscribe(check);
   }, []);
   useEffect(() => {
-    if (!unlocked) return setFiles(null);
+    if (!unlocked) {
+      setUnreadable([]);
+      return setFiles(null);
+    }
     const refresh = () =>
       void vault.contents().then(
         (c) => {
