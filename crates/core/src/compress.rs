@@ -3,8 +3,10 @@
 //! driven by the engine through [`rebuild_from_page_images`].
 
 use crate::error::{Error, Result};
+use crate::interp;
 use crate::pdf::{self, num, resolve};
 use crate::raster::{self, Pixels};
+use crate::redact;
 use image::{GrayImage, RgbImage};
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
@@ -1169,11 +1171,23 @@ pub fn replace_pages_with_images(
 ) -> Result<Vec<u8>> {
     let mut doc = pdf::load(input, password)?;
     let ids = pdf::page_ids(&doc);
-    let mut dropped: HashSet<ObjectId> = Default::default();
+    // What the pages drew, gone with them unless another page draws it.
+    let mut drawn: HashSet<ObjectId> = Default::default();
     for (index, meta, jpeg) in pages {
         let id = *ids
             .get(*index)
             .ok_or_else(|| Error::option(format!("page {} does not exist", index + 1)))?;
+        let before = interp::interpret(&doc, id);
+        drawn.extend(redact::drawn_by(&before));
+        // Content that cannot be read may have drawn anything the page lists.
+        if let Some(Object::Dictionary(res)) = pdf::inherited(&doc, id, b"Resources")
+            && let Ok(list) = res.get(b"XObject")
+            && let Ok(list) = resolve(&doc, list).as_dict()
+        {
+            drawn.extend(list.iter().filter_map(|(_, x)| x.as_reference().ok()));
+        }
+        redact::forget_marked_text(&mut doc, &before, 0..before.marked.len());
+        redact::remove_all_annotations(&mut doc, id)?;
         let b = pdf::page_box(&doc, id);
         let (mut w, mut h) = (b[2] - b[0], b[3] - b[1]);
         if pdf::page_rotation(&doc, id) % 180 == 90 {
@@ -1190,12 +1204,8 @@ pub fn replace_pages_with_images(
         let ops = format!("q {} 0 0 {} 0 0 cm /Im0 Do Q", pdf::n(w), pdf::n(h)).into_bytes();
         let content = doc.add_object(Stream::new(Dictionary::new(), ops));
         let page = doc.get_dictionary_mut(id)?;
-        if let Ok(Object::Array(annots)) = page.get(b"Annots") {
-            dropped.extend(annots.iter().filter_map(|a| a.as_reference().ok()));
-        }
         for key in [
-            &b"Annots"[..],
-            b"CropBox",
+            &b"CropBox"[..],
             b"TrimBox",
             b"BleedBox",
             b"ArtBox",
@@ -1205,6 +1215,7 @@ pub fn replace_pages_with_images(
             b"Group",
             b"PieceInfo",
             b"Metadata",
+            b"AF",
         ] {
             page.remove(key);
         }
@@ -1215,9 +1226,9 @@ pub fn replace_pages_with_images(
             dictionary! { "XObject" => dictionary! { "Im0" => img } },
         );
     }
-    if !dropped.is_empty() {
-        prune_fields(&mut doc, &dropped);
-    }
+    let replaced = pages.iter().map(|(index, _, _)| ids[*index]).collect();
+    redact::clear_structure_text(&mut doc, &replaced);
+    redact::forget_undrawn(&mut doc, drawn);
     pdf::save(&mut doc)
 }
 

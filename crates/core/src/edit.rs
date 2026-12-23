@@ -8,13 +8,14 @@
 //! pages this call appends, so items stay on their page whatever order
 //! [`crate::pages::arrange`] puts the pages in afterwards.
 //!
-//! Content goes first: the glyphs a `replace` item rewrites and whatever lies
-//! under `redact` boxes are taken out of the page's content streams
-//! ([`crate::scrub`]); then everything is drawn; redaction boxes come last,
-//! on top. A page whose redaction cannot be done in the content with
-//! certainty is listed in [`EditReport::flatten`] for the renderer to turn
-//! into an image (`pdfvault-render`'s `edit` does that and double-checks the
-//! others).
+//! Content goes first: the glyphs a `replace` item rewrites are taken out of
+//! the page's content streams ([`crate::scrub`]); then everything is drawn.
+//! Redaction comes last, on the pages as they will be saved, so whatever lies
+//! under a box goes, be it the document's or drawn by this very edit; the
+//! black boxes are drawn on top. A page whose redaction cannot be done in the
+//! content with certainty is listed in [`EditReport::flatten`] for the
+//! renderer to turn into an image (`pdfvault-render`'s `edit` does that and
+//! double-checks the others).
 //!
 //! Text is written with embedded font subsets (feature `typeset`): the
 //! bundled Liberation fonts, or font files given as attachments. A `replace`
@@ -439,6 +440,8 @@ pub struct EditReport {
     pub fields: usize,
     pub drawn: usize,
     pub annotations: usize,
+    /// Comments added by this edit that a redaction box covers: not written.
+    pub covered_notes: usize,
     /// Lines of existing text rewritten; how many kept their own font
     /// entirely, how many needed another font for some characters, and how
     /// many were redrawn in a complete copy of their font.
@@ -631,6 +634,22 @@ fn highlight_annot(
         "C" => vec![c[0].into(), c[1].into(), c[2].into()],
         "F" => 4, "P" => page, "AP" => dictionary! { "N" => ap },
     }))
+}
+
+/// The parts of an ink stroke (`x, y, x, y…`) outside `boxes`: a drawn
+/// signature is as readable from its points as from its picture.
+fn visible(path: &[f32], boxes: &[[f32; 4]]) -> Vec<Vec<[f32; 2]>> {
+    let pts = path.as_chunks::<2>().0;
+    let inside = |p: &[f32; 2]| {
+        boxes
+            .iter()
+            .any(|b| p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3])
+    };
+    pts.split(inside)
+        // A lone point is a dot only when it was drawn as one.
+        .filter(|part| part.len() > 1 || (part.len() == 1 && pts.len() == 1))
+        .map(<[_]>::to_vec)
+        .collect()
 }
 
 /// A stretch of a rewritten line: codes in the page's own font, or text for
@@ -1614,10 +1633,7 @@ pub fn edit(inputs: &[Vec<u8>], o: &EditOptions) -> Result<(Vec<u8>, EditReport)
             }
             Item::Redact(b) => {
                 finite(&[b.x, b.y, b.w, b.h])?;
-                let id = page_of(&ids, b.page)?;
-                pages
-                    .entry(b.page)
-                    .or_insert_with(|| interp::interpret(&doc, id));
+                page_of(&ids, b.page)?;
                 boxes.entry(b.page).or_default().push(b.bounds());
             }
             _ => {}
@@ -1627,68 +1643,35 @@ pub fn edit(inputs: &[Vec<u8>], o: &EditOptions) -> Result<(Vec<u8>, EditReport)
     let mut covered: BTreeSet<usize> = BTreeSet::new();
     for (&p, page) in &pages {
         let id = ids[p];
-        let mut text_glyphs: Removal = Removal::default();
+        let mut changes = Removal::default();
         for (i, glyphs, _, _) in replaces.iter().filter(|r| o.items[r.0].page() == p) {
             let removable = glyphs.iter().all(|&g| {
                 let gl = &page.glyphs[g];
                 !page.fonts[gl.font].uncertain && !page.streams[gl.stream].broken
             });
             if removable {
-                text_glyphs.glyphs.extend(glyphs);
+                changes.glyphs.extend(glyphs);
             } else {
                 covered.insert(*i);
             }
         }
-        let redaction = match boxes.get(&p) {
-            Some(b) if o.redaction == Redaction::Remove => match redact::removal(page, b) {
-                Some(r) => Some(r),
-                None => {
-                    report.flatten.push(p);
-                    None
-                }
-            },
-            Some(_) => {
-                report.flatten.push(p);
-                None
-            }
-            None => None,
-        };
-        let redacting = redaction.is_some();
-        let mut all = redaction.unwrap_or_default();
-        all.glyphs.extend(text_glyphs.glyphs.iter().copied());
         for ob in objects.get(&p).into_iter().flatten() {
-            object_edit(page, ob, &mut all)?;
+            object_edit(page, ob, &mut changes)?;
             report.objects += 1;
         }
-        match scrub::apply(&mut doc, id, page, &all) {
-            Ok(()) => {
-                if redacting {
-                    redact::remove_annotations(&mut doc, id, &page.to_visual, &boxes[&p])?;
-                    report.redacted_pages.push(p + 1);
-                }
-            }
-            Err(_) => {
-                // Leave the redaction to the renderer and try the text alone.
-                if redacting {
-                    report.flatten.push(p);
-                }
-                if !redacting || scrub::apply(&mut doc, id, page, &text_glyphs).is_err() {
-                    for (i, _, _, _) in replaces.iter().filter(|r| o.items[r.0].page() == p) {
-                        covered.insert(*i);
-                    }
-                }
+        if scrub::apply(&mut doc, id, page, &changes).is_err() {
+            for (i, _, _, _) in replaces.iter().filter(|r| o.items[r.0].page() == p) {
+                covered.insert(*i);
             }
         }
     }
-    report.flatten.sort_unstable();
-    report.flatten.dedup();
-    let redacted: HashSet<ObjectId> = boxes.keys().map(|&p| ids[p]).collect();
-    redact::clear_structure_text(&mut doc, &redacted);
 
-    // 2. Everything drawn, page by page in item order; redaction boxes last.
+    // 2. Everything drawn, page by page in item order.
     let mut fonts = Fonts::new(attachments, o)?;
     let mut ops: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
-    let mut black: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+    let mut notes: Vec<(usize, ObjectId)> = vec![];
+    // Highlights no box holds entirely stay: they carry no text.
+    let mut highlights: HashSet<ObjectId> = HashSet::new();
     let mut embedded: HashMap<usize, (ObjectId, u32, u32)> = HashMap::new();
     let mut replace_at = replaces.iter();
     for (index, item) in o.items.iter().enumerate() {
@@ -1907,15 +1890,17 @@ pub fn edit(inputs: &[Vec<u8>], o: &EditOptions) -> Result<(Vec<u8>, EditReport)
                     )
                     .into_bytes(),
                 );
+                let under = boxes.get(&p).map(Vec::as_slice).unwrap_or_default();
                 for path in &k.paths {
                     finite(path)?;
-                    let pts = path.as_chunks::<2>().0;
+                }
+                for pts in k.paths.iter().flat_map(|path| visible(path, under)) {
                     let Some(first) = pts.first() else {
                         continue;
                     };
                     out.extend(format!("{} {} m\n", n(first[0]), n(first[1])).into_bytes());
                     // A single point still shows as a dot thanks to the round cap.
-                    for pt in if pts.len() == 1 { pts } else { &pts[1..] } {
+                    for pt in if pts.len() == 1 { &pts[..] } else { &pts[1..] } {
                         out.extend(format!("{} {} l\n", n(pt[0]), n(pt[1])).into_bytes());
                     }
                     out.extend(b"S\n");
@@ -1954,6 +1939,7 @@ pub fn edit(inputs: &[Vec<u8>], o: &EditOptions) -> Result<(Vec<u8>, EditReport)
                 let (frame, _, _) = stamp::visual_frame(&doc, page);
                 let annot = note_annot(&mut doc, page, &frame, nt)?;
                 push_annot(&mut doc, page, annot)?;
+                notes.push((p, annot));
                 report.annotations += 1;
                 continue;
             }
@@ -1962,41 +1948,77 @@ pub fn edit(inputs: &[Vec<u8>], o: &EditOptions) -> Result<(Vec<u8>, EditReport)
                 let (frame, _, _) = stamp::visual_frame(&doc, page);
                 let annot = highlight_annot(&mut doc, page, &frame, h)?;
                 push_annot(&mut doc, page, annot)?;
+                let inside = |b: &[f32; 4]| interp::contains(b, &h.bounds());
+                if !boxes.get(&p).is_some_and(|b| b.iter().any(inside)) {
+                    highlights.insert(annot);
+                }
                 report.annotations += 1;
                 continue;
             }
-            Item::Object(_) => continue,
-            Item::Redact(b) => {
-                let r = b.bounds();
-                black.entry(p).or_default().extend(
-                    format!(
-                        "0 0 0 rg {} {} {} {} re f\n",
-                        n(r[0]),
-                        n(r[1]),
-                        n(r[2] - r[0]),
-                        n(r[3] - r[1])
-                    )
-                    .into_bytes(),
-                );
-                continue;
-            }
+            Item::Object(_) | Item::Redact(_) => continue,
         }
         report.drawn += 1;
         ops.entry(p).or_default().extend(out);
     }
-    for (p, body) in black {
-        ops.entry(p).or_default().extend(body);
-    }
-    for (p, body) in ops {
-        let id = ids[p];
-        let (frame, _, _) = stamp::visual_frame(&doc, id);
+    let draw = |doc: &mut Document, id: ObjectId, body: Vec<u8>| -> Result<()> {
+        let (frame, _, _) = stamp::visual_frame(doc, id);
         let mut content = b"q\n".to_vec();
         content.extend(cm(&frame).into_bytes());
         content.extend(body);
         content.extend(b"Q\n");
-        pdf::append_content(&mut doc, id, content)?;
+        pdf::append_content(doc, id, content)
+    };
+    for (p, body) in ops {
+        draw(&mut doc, ids[p], body)?;
     }
     fonts.finish(&mut doc)?;
+
+    // 3. Redaction, of the pages as they now are.
+    let mut drawn: HashSet<ObjectId> = HashSet::new();
+    for (&p, b) in &boxes {
+        let id = ids[p];
+        let mut done = false;
+        if o.redaction == Redaction::Remove {
+            let page = interp::interpret(&doc, id);
+            if let Some(r) = redact::removal(&page, b)
+                && scrub::apply(&mut doc, id, &page, &r).is_ok()
+            {
+                redact::forget_marked_text(&mut doc, &page, scrub::marks_over(&page, &r));
+                drawn.extend(redact::drawn_by(&page));
+                done = true;
+            }
+            redact::remove_annotations(&mut doc, id, &page.to_visual, b, &highlights)?;
+        }
+        if done {
+            redact::clean_page(&mut doc, id)?;
+            report.redacted_pages.push(p + 1);
+        } else {
+            report.flatten.push(p);
+        }
+        let black: String = b
+            .iter()
+            .map(|b| {
+                format!(
+                    "0 0 0 rg {} {} {} {} re f\n",
+                    n(b[0]),
+                    n(b[1]),
+                    n(b[2] - b[0]),
+                    n(b[3] - b[1])
+                )
+            })
+            .collect();
+        draw(&mut doc, id, black.into_bytes())?;
+    }
+    if !boxes.is_empty() {
+        let redacted: HashSet<ObjectId> = boxes.keys().map(|&p| ids[p]).collect();
+        redact::clear_structure_text(&mut doc, &redacted);
+        // A comment on a page about to become an image goes with the page.
+        report.covered_notes = notes
+            .iter()
+            .filter(|(p, id)| !doc.objects.contains_key(id) || report.flatten.contains(p))
+            .count();
+        redact::forget_undrawn(&mut doc, drawn);
+    }
     let out = pdf::save(&mut doc)?;
     if o.flatten_fields {
         return Ok((forms::flatten(&out, None)?.0, report));
@@ -2564,5 +2586,98 @@ mod tests {
         .unwrap();
         let (_, rep) = edit(&[fixtures::text_pdf(1)], &flat).unwrap();
         assert_eq!(rep.flatten, vec![0]);
+    }
+
+    #[test]
+    fn nothing_this_edit_adds_under_a_box_is_saved() {
+        let mut px = image::GrayImage::new(30, 30);
+        for (p, v) in px.pixels_mut().zip(b"Secret:image!".iter().cycle()) {
+            p.0 = [*v];
+        }
+        let img = fixtures::png(&image::DynamicImage::ImageLuma8(px));
+        let json = r##"{ "items": [
+            { "type": "note", "page": 0, "x": 110, "y": 340, "text": "Secret:note" },
+            { "type": "note", "page": 0, "x": 400, "y": 340, "text": "Kept note" },
+            { "type": "text", "page": 0, "x": 110, "y": 320, "text": "Hidden words", "size": 12 },
+            { "type": "text", "page": 0, "x": 400, "y": 320, "text": "Shown", "size": 12 },
+            { "type": "highlight", "page": 0, "x": 110, "y": 300, "w": 60, "h": 10 },
+            { "type": "rect", "page": 0, "x": 110, "y": 280, "w": 61, "h": 13, "fill": "#ff0000" },
+            { "type": "ink", "page": 0, "paths": [[50, 217, 90, 217, 123, 217, 143, 219, 210, 217, 250, 217]] },
+            { "type": "image", "page": 0, "x": 110, "y": 220, "w": 30, "h": 30, "image": 0 },
+            { "type": "redact", "page": 0, "x": 100, "y": 200, "w": 100, "h": 150 }
+        ] }"##;
+        let mut o = parse(json);
+        let inputs = with_fonts(fixtures::text_pdf(1), vec![img], &mut o);
+        let (out, rep) = edit(&inputs, &o).unwrap();
+        qpdf_check(&out);
+        assert_eq!((rep.redacted_pages, rep.flatten), (vec![1], vec![]));
+        assert_eq!((rep.annotations, rep.covered_notes), (3, 1));
+        // Read as a tool that knows nothing of pages would: every string and stream.
+        let all = fixtures::all_text(&out);
+        assert!(!all.contains("Secret:"), "{all}");
+        assert!(all.contains("Kept note"));
+        // The ink stops at the box, the rectangle is gone.
+        assert!(
+            all.contains("250 217 l") && !all.contains("123 217"),
+            "{all}"
+        );
+        assert!(!all.contains("61 13 re"), "{all}");
+        let shown = read(&out, 0);
+        assert!(shown.contains("Shown") && shown.contains("lazy dog"));
+        assert!(!shown.contains("Hidden") && !shown.contains("words"));
+        let doc = pdf::load(&out, None).unwrap();
+        let page = pdf::page_ids(&doc)[0];
+        let annots = doc.get_dictionary(page).unwrap().get(b"Annots").unwrap();
+        assert_eq!(annots.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_field_filled_and_redacted_keeps_no_value() {
+        let o = parse(
+            r#"{ "fields": { "name": "Secret:typed" },
+                 "items": [{ "type": "redact", "page": 0, "x": 100, "y": 670, "w": 300, "h": 40 }] }"#,
+        );
+        let (out, rep) = edit(&[fixtures::form_pdf()], &o).unwrap();
+        assert_eq!((rep.fields, rep.redacted_pages), (1, vec![1]));
+        qpdf_check(&out);
+        assert!(!fixtures::all_text(&out).contains("Secret:"));
+    }
+
+    #[test]
+    fn what_repeats_a_redacted_thing_goes_with_it() {
+        let o = parse(
+            r#"{ "items": [{ "type": "redact", "page": 0, "x": 90, "y": 90, "w": 150, "h": 390 }] }"#,
+        );
+        let pdf = fixtures::secrets_pdf();
+        for name in [
+            "partly",
+            "fully",
+            "thumb",
+            "mark",
+            "inline-mark",
+            "note",
+            "reply",
+            "field",
+            "line",
+            "xfa",
+            "word",
+        ] {
+            assert!(
+                fixtures::all_text(&pdf).contains(&format!("Secret:{name}")),
+                "{name}"
+            );
+        }
+        let (out, rep) = edit(&[pdf], &o).unwrap();
+        qpdf_check(&out);
+        assert_eq!((rep.redacted_pages, rep.flatten), (vec![1], vec![]));
+        let all = fixtures::all_text(&out);
+        let left: Vec<&str> = all.lines().filter(|l| l.contains("Secret:")).collect();
+        // Of the image partly under the box, the part outside is still shown.
+        assert!(left.iter().all(|l| l.starts_with('\0')), "{left:?}");
+        assert!(read(&out, 0).contains("First page"));
+        assert!(read(&out, 1).contains("Second page"));
+        let doc = pdf::load(&out, None).unwrap();
+        let page = interp::interpret(&doc, pdf::page_ids(&doc)[0]);
+        assert_eq!(page.images.len(), 1);
     }
 }

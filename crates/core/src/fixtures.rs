@@ -384,6 +384,146 @@ pub fn form_pdf() -> Vec<u8> {
     b.finish()
 }
 
+/// Two pages sharing one list of resources. Under the box
+/// `[90, 90, 240, 480]` of the first: an image partly covered, one entirely
+/// covered, a word with replacement text, comments, a form field; and outside
+/// of it, everything that repeats them. Each thing says "Secret:" and its name,
+/// except on the second page, which draws neither image.
+pub fn secrets_pdf() -> Vec<u8> {
+    let mut b = Builder::new();
+    let secret = |name: &str| Object::string_literal(format!("Secret:{name}"));
+    let picture = |b: &mut Builder, name: &str| {
+        let px = format!("Secret:{name}!").repeat(200).into_bytes()[..30 * 30].to_vec();
+        b.doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 30, "Height" => 30,
+                "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            px,
+        ))
+    };
+    let (partly, fully) = (picture(&mut b, "partly"), picture(&mut b, "fully"));
+    let thumb = picture(&mut b, "thumb");
+    let mark = b
+        .doc
+        .add_object(dictionary! { "ActualText" => secret("mark") });
+    let font = b.font_id;
+    let resources = b.doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "XObject" => dictionary! { "ImA" => partly, "ImB" => fully },
+        "Properties" => dictionary! {
+            "MC0" => mark,
+            "MC1" => dictionary! { "ActualText" => secret("inline-mark") },
+        },
+    });
+    let first = b.doc.new_object_id();
+    let rect = |x: i64, y: i64| vec![x.into(), y.into(), (x + 20).into(), (y + 20).into()];
+    let note = b.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "Rect" => rect(110, 110), "Contents" => secret("note"),
+    });
+    let reply = b.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "Rect" => rect(500, 700), "Contents" => secret("reply"),
+        "IRT" => note,
+    });
+    let parent = b.doc.new_object_id();
+    let widget = b.doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "Rect" => rect(110, 140), "Parent" => parent, "P" => first,
+    });
+    b.doc.objects.insert(
+        parent,
+        dictionary! {
+            "FT" => "Tx", "T" => Object::string_literal("name"), "V" => secret("field"), "Kids" => vec![widget.into()],
+        }
+        .into(),
+    );
+    let line = dictionary! {
+        "Type" => "Annot", "Subtype" => "Line", "Contents" => secret("line"),
+        "Rect" => vec![110.into(), 200.into(), 160.into(), 200.into()],
+    };
+    let annots = b
+        .doc
+        .add_object(vec![note.into(), reply.into(), widget.into(), line.into()]);
+    let page = |b: &mut Builder, id: ObjectId, ops: &str| {
+        let content = b
+            .doc
+            .add_object(Stream::new(Dictionary::new(), ops.as_bytes().to_vec()));
+        b.doc.objects.insert(
+            id,
+            dictionary! {
+                "Type" => "Page", "Parent" => b.pages_id, "Resources" => resources, "Contents" => content,
+                "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+            }
+            .into(),
+        );
+        b.kids.push(id.into());
+    };
+    page(
+        &mut b,
+        first,
+        "q 200 0 0 200 100 100 cm /ImA Do Q q 50 0 0 50 100 400 cm /ImB Do Q \
+         /Span /MC0 BDC /Span /MC1 BDC BT /F1 12 Tf 110 460 Td (Secret:word) Tj ET EMC EMC \
+         BT /F1 12 Tf 100 700 Td (First page) Tj ET",
+    );
+    let second = b.doc.new_object_id();
+    page(
+        &mut b,
+        second,
+        "BT /F1 12 Tf 100 700 Td (Second page) Tj ET",
+    );
+    let d = b.doc.get_dictionary_mut(first).unwrap();
+    d.set("Annots", annots);
+    d.set("Thumb", thumb);
+    let tree = b.doc.new_object_id();
+    b.doc.objects.insert(
+        tree,
+        dictionary! {
+            "Type" => "StructTreeRoot",
+            "K" => dictionary! {
+                "Type" => "StructElem", "S" => "Annot", "P" => tree,
+                "K" => dictionary! { "Type" => "OBJR", "Obj" => note, "Pg" => first },
+            },
+        }
+        .into(),
+    );
+    b.catalog_set("StructTreeRoot", tree.into());
+    b.catalog_set(
+        "AcroForm",
+        dictionary! {
+            "Fields" => vec![parent.into()], "CO" => vec![parent.into()], "XFA" => secret("xfa"),
+        }
+        .into(),
+    );
+    b.finish()
+}
+
+/// Everything the PDF says anywhere, drawn or not: its strings and its
+/// streams, decoded.
+pub fn all_text(pdf_bytes: &[u8]) -> String {
+    fn walk(o: &Object, out: &mut String) {
+        match o {
+            Object::String(s, _) => {
+                out.push_str(&crate::forms::decode_text(s));
+                out.push('\n');
+            }
+            Object::Array(a) => a.iter().for_each(|o| walk(o, out)),
+            Object::Dictionary(d) => d.iter().for_each(|(_, o)| walk(o, out)),
+            Object::Stream(s) => {
+                s.dict.iter().for_each(|(_, o)| walk(o, out));
+                let data = s
+                    .decompressed_content()
+                    .unwrap_or_else(|_| s.content.clone());
+                out.push_str(&String::from_utf8_lossy(&data));
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    let doc = crate::pdf::load(pdf_bytes, None).unwrap();
+    let mut out = String::new();
+    doc.objects.values().for_each(|o| walk(o, &mut out));
+    out
+}
+
 /// Whether any stream of the PDF, once decoded, contains `needle`. Text drawn
 /// inside form XObjects (field appearances) is invisible to `extract_text`.
 pub fn any_stream_contains(pdf_bytes: &[u8], needle: &[u8]) -> bool {

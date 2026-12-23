@@ -176,6 +176,8 @@ export interface EditReport {
   fields: number;
   drawn: number;
   annotations: number;
+  /** Comments added by this edit that a redaction box covers: they are not in the PDF. */
+  coveredNotes: number;
   replaced: number;
   /** Lines kept entirely in their font; partly (missing characters in another font); redrawn in an installed copy. */
   sameFont: number;

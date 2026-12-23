@@ -833,6 +833,23 @@ mod tests {
         assert!(redact(&two, &RedactOptions::default()).is_err());
     }
 
+    #[test]
+    fn a_page_turned_into_an_image_leaves_nothing_behind() {
+        // Its images are listed by the other page too, its annotations by reference.
+        let o = RedactOptions {
+            dpi: 72.0,
+            pages: vec![RedactPage {
+                page: 0,
+                rects: vec![[90.0, 90.0, 250.0, 390.0]],
+            }],
+            ..Default::default()
+        };
+        let (out, _) = redact(&fixtures::secrets_pdf(), &o).unwrap();
+        let all = fixtures::all_text(&out);
+        assert!(!all.contains("Secret:"), "{all}");
+        assert!(all.contains("Second page"));
+    }
+
     /// The editor's two steps: core `edit`, then `redact-check`.
     fn edit(pdf: Vec<u8>, json: &str) -> (Vec<u8>, Vec<usize>, Vec<usize>) {
         let o: pdfvault_core::edit::EditOptions = serde_json::from_str(json).unwrap();

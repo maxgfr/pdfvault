@@ -84,7 +84,7 @@ export function About() {
           A changed copy of a digitally signed PDF no longer carries a valid signature, and a changed copy of a protected PDF is
           not protected any more. The result says so; your file stays as it was.
         </li>
-        <li>Redaction cleans the pages, not the document's title, properties and bookmarks.</li>
+        <li>Redaction cleans the pages, not the document's title, properties, bookmarks and attached files.</li>
         <li>
           Office to PDF lays Word, Excel and PowerPoint files out again with Typst (through office2pdf), so line and page breaks
           can differ from Office. Calibri and Cambria are drawn with Carlito and Caladea, which have the same metrics (SIL Open

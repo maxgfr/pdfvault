@@ -310,6 +310,79 @@ fn unique_name(taken: &HashSet<Vec<u8>>, prefix: &str) -> Vec<u8> {
         .unwrap()
 }
 
+/// The marked-content sequences around anything `r` takes out, however deep:
+/// their replacement text says what was there.
+pub fn marks_over(page: &Page, r: &Removal) -> HashSet<usize> {
+    let mut out: HashSet<usize> = r
+        .glyphs
+        .iter()
+        .filter_map(|&g| page.glyphs[g].marked)
+        .collect();
+    if page.marked.is_empty() {
+        return out;
+    }
+    // Every operation that changes, and the ones that drew the forms they are in.
+    let mut touched: HashSet<(usize, usize)> = HashSet::new();
+    let changed = r
+        .glyphs
+        .iter()
+        .map(|&g| (page.glyphs[g].stream, page.glyphs[g].op))
+        .chain(r.paths.iter().map(|&p| {
+            let p = &page.paths[p];
+            (p.stream, p.paint)
+        }))
+        .chain(r.images.iter().chain(r.blackout.keys()).map(|&i| {
+            let i = &page.images[i];
+            (i.stream, i.op)
+        }))
+        .chain(r.forms.iter().map(|&f| {
+            let f = &page.forms[f];
+            (f.stream, f.op)
+        }));
+    for mut at in changed {
+        while touched.insert(at) {
+            match page.streams[at.0].parent {
+                Some(up) => at = up,
+                None => break,
+            }
+        }
+    }
+    let mut by_stream: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (s, op) in touched {
+        by_stream.entry(s).or_default().push(op);
+    }
+    for (s, mut ops) in by_stream {
+        ops.sort_unstable();
+        // Where each sequence of this stream ends.
+        let mut open = vec![];
+        let mut end: HashMap<usize, usize> = HashMap::new();
+        for (i, op) in page.streams[s].ops.iter().enumerate() {
+            match op.name.as_slice() {
+                b"BMC" | b"BDC" => open.push(i),
+                b"EMC" => {
+                    if let Some(start) = open.pop() {
+                        end.insert(start, i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (i, m) in page
+            .marked
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.stream == s)
+        {
+            let end = end.get(&m.op).copied().unwrap_or(usize::MAX);
+            let next = ops.partition_point(|&op| op <= m.op);
+            if ops.get(next).is_some_and(|&op| op < end) {
+                out.insert(i);
+            }
+        }
+    }
+    out
+}
+
 /// Apply `r` to the page `page_id` that `page` describes. On error nothing
 /// is changed, so the caller can fall back (to rasterizing, for redaction).
 pub fn apply(doc: &mut Document, page_id: ObjectId, page: &Page, r: &Removal) -> Result<()> {
@@ -369,13 +442,7 @@ pub fn apply(doc: &mut Document, page_id: ObjectId, page: &Page, r: &Removal) ->
         edits[s].push((op.span.clone(), bytes));
         edited_ops.insert((s, o));
     }
-    let mut marked: Vec<usize> = r
-        .glyphs
-        .iter()
-        .filter_map(|&g| page.glyphs[g].marked)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
+    let mut marked: Vec<usize> = marks_over(page, r).into_iter().collect();
     marked.sort();
     for m in marked {
         let mk = &page.marked[m];

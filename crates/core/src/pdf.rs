@@ -2,6 +2,7 @@
 
 use crate::error::{Error, Result};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+use std::collections::HashSet;
 
 /// Hard ceilings on untrusted input. They keep a hostile file from exhausting
 /// the 4 GiB a wasm32 instance can address.
@@ -157,7 +158,7 @@ pub fn num(obj: &Object) -> Option<f32> {
     }
 }
 
-fn rect(doc: &Document, obj: &Object) -> Option<[f32; 4]> {
+pub(crate) fn rect(doc: &Document, obj: &Object) -> Option<[f32; 4]> {
     let arr = resolve(doc, obj).as_array().ok()?;
     if arr.len() != 4 {
         return None;
@@ -296,6 +297,47 @@ pub fn append_content(doc: &mut Document, page: ObjectId, ops: Vec<u8>) -> Resul
     contents.push(Object::Reference(after));
     doc.get_dictionary_mut(page)?.set("Contents", contents);
     Ok(())
+}
+
+/// Take objects out of the document with every mention of them, wherever it
+/// is: an object only unlisted from its page is still written to the file as
+/// long as anything else (the structure tree, a reply, a form's calculation
+/// order, resources shared between pages) names it.
+pub fn forget(doc: &mut Document, gone: &HashSet<ObjectId>) {
+    fn is_gone(o: &Object, gone: &HashSet<ObjectId>) -> bool {
+        o.as_reference().is_ok_and(|id| gone.contains(&id))
+    }
+    fn clean(o: &mut Object, gone: &HashSet<ObjectId>) {
+        match o {
+            Object::Array(a) => {
+                a.retain(|v| !is_gone(v, gone));
+                a.iter_mut().for_each(|v| clean(v, gone));
+            }
+            Object::Dictionary(d) => clean_dict(d, gone),
+            Object::Stream(s) => clean_dict(&mut s.dict, gone),
+            _ => {}
+        }
+    }
+    fn clean_dict(d: &mut Dictionary, gone: &HashSet<ObjectId>) {
+        let keys: Vec<Vec<u8>> = d
+            .iter()
+            .filter(|(_, v)| is_gone(v, gone))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys {
+            d.remove(&k);
+        }
+        for (_, v) in d.iter_mut() {
+            clean(v, gone);
+        }
+    }
+    if gone.is_empty() {
+        return;
+    }
+    doc.objects.retain(|id, _| !gone.contains(id));
+    for o in doc.objects.values_mut() {
+        clean(o, gone);
+    }
 }
 
 /// Parse a 1-based page selection such as `1-3,7,10-` against `count` pages.

@@ -209,6 +209,20 @@ describe("edit", () => {
     });
   });
 
+  test("editor: a comment under a redaction is not in the file, and the report says so", async () => {
+    const at = (x: number) => ({ type: "note", page: 0, x, y: 340, text: `Secret comment at ${x}` });
+    const items = [at(110), at(400), { type: "redact", page: 0, x: 100, y: 300, w: 100, h: 50 }];
+    const r = await run("edit", [await fixture("text-3.pdf")], { ops: JSON.stringify({ items }) });
+    expect(r.report).toMatchObject({ annotations: 2, coveredNotes: 1, redactedPages: [1], flattenedPages: [] });
+    const path = `${process.env.TMPDIR ?? "/tmp"}/pdfvault-${crypto.randomUUID()}.pdf`;
+    await Bun.write(path, firstPdf(r));
+    // Every object of the file, as qpdf reads it.
+    const all = Bun.spawnSync(["qpdf", "--json", "--json-stream-data=inline", "--decode-level=generalized", path]).stdout.toString();
+    await Bun.file(path).delete();
+    expect(all).toContain("Secret comment at 400");
+    expect(all).not.toContain("Secret comment at 110");
+  });
+
   test("editor: change existing text, write any script, redact without flattening", async () => {
     const pdf = await fixture("text-3.pdf");
     const lines = async (bytes: Uint8Array) =>

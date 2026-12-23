@@ -715,6 +715,9 @@ export function EditorPage() {
                 {result.report.flattenedPages.length
                   ? ` (page${result.report.flattenedPages.length > 1 ? "s" : ""} ${result.report.flattenedPages.join(", ")} turned into images to be sure)`
                   : ""}
+                {result.report.coveredNotes
+                  ? ` · ${result.report.coveredNotes} comment${result.report.coveredNotes > 1 ? "s" : ""} you added under a redaction left out`
+                  : ""}
                 {result.report.covered ? ` · ${result.report.covered} line${result.report.covered > 1 ? "s" : ""} could only be covered, not removed` : ""}
                 {result.report.objects ? ` · ${result.report.objects} image${result.report.objects > 1 ? "s or shapes" : " or shape"} moved or removed` : ""}
                 {result.report.substituted ? ` · ${result.report.substituted} line${result.report.substituted > 1 ? "s" : ""} redrawn with the font installed on this device` : ""}
@@ -770,7 +773,7 @@ export function EditorPage() {
               ) : null}
               {result.report.redactedPages.length ? (
                 <span className="note">
-                  Redaction cleans the pages. The document's title, its other properties and its bookmarks stay as they were: use Edit metadata if they say too much.
+                  Redaction cleans the pages. The document's title, its other properties, its bookmarks and the files attached to it stay as they were: use Edit metadata if they say too much.
                 </span>
               ) : null}
             </div>
