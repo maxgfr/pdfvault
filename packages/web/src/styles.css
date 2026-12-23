@@ -6,7 +6,7 @@
   --surface-2: #faf9f6;
   --ink: #16181d;
   --muted: #5b6270;
-  --faint: #8a909b;
+  --faint: #686e79;
   --line: #e3dfd6;
   --line-strong: #cfc9bd;
   --accent: #0e6b5c;
@@ -33,7 +33,7 @@
     --surface-2: #1c2024;
     --ink: #eceae5;
     --muted: #a1a8b2;
-    --faint: #737b86;
+    --faint: #9098a3;
     --line: #2a2f35;
     --line-strong: #3a4048;
     --accent: #45c4a8;
@@ -122,7 +122,7 @@ main,
   width: 100%;
   max-width: 1080px;
   margin: 0 auto;
-  padding-inline: 16px;
+  padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
 }
 
 .top {
@@ -188,7 +188,7 @@ main:focus {
   justify-content: space-between;
   gap: 8px 24px;
   border-top: 1px solid var(--line);
-  padding-block: 20px 28px;
+  padding-block: 20px calc(28px + env(safe-area-inset-bottom));
   color: var(--muted);
   font-size: 0.9rem;
 }
@@ -1486,6 +1486,26 @@ pre {
 .ed-result .name {
   font-weight: 600;
 }
+.ed-back,
+.ed-caution {
+  margin: 0 0 12px;
+}
+.tool-head .ed-file {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: none;
+  margin-bottom: 12px;
+}
+.ed-file .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ed-file button {
+  flex: none;
+}
 
 .ed-layout {
   display: grid;
@@ -2147,6 +2167,7 @@ a.button {
 }
 .scan-card-tools {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
 }
 .scan-card-tools .icon {
@@ -2398,5 +2419,54 @@ a.button {
 @media (prefers-reduced-motion: reduce) {
   .cam-flash {
     animation: none;
+  }
+}
+
+/* ---------------------------------------------------------------- fingers */
+
+@media (pointer: coarse) {
+  .icon {
+    width: 40px;
+    min-height: 40px;
+  }
+  .small,
+  .chip,
+  .ed-tool,
+  .ws-unlock input[type="password"],
+  .ed-num input[type="number"],
+  .ed-font select {
+    min-height: 40px;
+  }
+  .link,
+  .back,
+  summary {
+    min-height: 40px;
+    padding-block: 8px;
+  }
+  .prose .link,
+  .note .link,
+  .bottom .link {
+    min-height: 0;
+    padding-block: 0;
+  }
+  .ed-thumb-tools .icon {
+    width: 40px;
+    min-height: 40px;
+  }
+  .ws-file > input[type="checkbox"],
+  .check input {
+    width: 24px;
+    height: 24px;
+  }
+  .ed-color input[type="color"] {
+    width: 40px;
+    height: 40px;
+  }
+  /* Under 16px, iOS zooms the page when a field takes the focus. */
+  .ws-unlock input[type="password"],
+  .ed-num input[type="number"],
+  .ed-font select,
+  .ed-page .ed-note-editor {
+    font-size: 16px;
   }
 }
