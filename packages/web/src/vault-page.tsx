@@ -1,27 +1,36 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { ConfirmButton } from "./confirm-button.tsx";
 import { Icon } from "./icons.tsx";
 import { bytes } from "./reports.tsx";
 import { download } from "./tool-page.tsx";
-import { storeFailure, vault, type VaultFile } from "./vault.ts";
+import { VAULT_PROBLEM, storeFailure, vault, type VaultFile, type VaultState } from "./vault.ts";
 
 export function VaultPage() {
   const unlocked = useSyncExternalStore((fn) => vault.subscribe(fn), () => vault.unlocked);
-  const [exists, setExists] = useState<boolean | null>(null);
+  const [state, setState] = useState<VaultState | null>(null);
   const [pass, setPass] = useState("");
   const [pass2, setPass2] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [files, setFiles] = useState<VaultFile[]>([]);
+  const [files, setFiles] = useState<VaultFile[] | null>(null);
+  const [unreadable, setUnreadable] = useState<string[]>([]);
   const [confirmWipe, setConfirmWipe] = useState(false);
 
   useEffect(() => {
-    const check = () => void vault.exists().then(setExists);
+    const check = () => void vault.state().then(setState, (e: unknown) => setError(`this browser does not let pdfvault store files here: ${e instanceof Error ? e.message : String(e)}`));
     check();
     return vault.subscribe(check);
   }, []);
   useEffect(() => {
-    if (!unlocked) return setFiles([]);
-    const refresh = () => void vault.list().then(setFiles).catch(() => setFiles([]));
+    if (!unlocked) return setFiles(null);
+    const refresh = () =>
+      void vault.contents().then(
+        (c) => {
+          setFiles(c.files);
+          setUnreadable(c.unreadable);
+        },
+        (e: unknown) => setError(`the vault could not be read: ${e instanceof Error ? e.message : String(e)}`),
+      );
     refresh();
     return vault.subscribe(refresh);
   }, [unlocked]);
@@ -40,14 +49,37 @@ export function VaultPage() {
     }
   };
 
-  const add = async (list: FileList | null) => {
+  const add = async (list: File[]) => {
     setError(null);
-    try {
-      for (const f of list ?? []) await vault.add(f.name, f.type, new Uint8Array(await f.arrayBuffer()));
-    } catch (e) {
-      setError(storeFailure(e));
+    for (const [i, f] of list.entries()) {
+      try {
+        await vault.add(f.name, f.type, new Uint8Array(await f.arrayBuffer()));
+      } catch (e) {
+        const left = list.length - i - 1;
+        return setError(`${f.name}: ${storeFailure(e)}${left ? `, nor ${left} after it` : ""}`);
+      }
     }
   };
+
+  const save = async (f: VaultFile) => {
+    setError(null);
+    try {
+      download(f.name, await vault.read(f.id));
+    } catch (e) {
+      setError(`${f.name}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const remove = async (ids: string[]) => {
+    setError(null);
+    try {
+      for (const id of ids) await vault.remove(id);
+    } catch (e) {
+      setError(`not deleted: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const exists = state === "ready";
 
   return (
     <article className="tool vault">
@@ -58,12 +90,29 @@ export function VaultPage() {
         <h1>Encrypted vault</h1>
         <p>
           Optional. Keep files in this browser, encrypted on your device with XChaCha20-Poly1305 under a key derived from your
-          passphrase with Argon2id, via pqbox. It locks itself after 5 minutes idle or when you leave the tab. Without the
+          passphrase with Argon2id, via pqbox. It locks itself after 5 minutes idle or when you leave the tab, other than to choose the files you add. Without the
           passphrase nobody, including you, can read it.
         </p>
       </header>
 
-      {exists === null ? null : !unlocked ? (
+      {state === "older" ? (
+        <p className="caution" role="status">
+          A vault is already here, but {VAULT_PROBLEM.older.replace("this vault", "it")}. Creating a new vault erases it and the files in it.
+        </p>
+      ) : null}
+      {state === "newer" || state === "damaged" ? (
+        <div className="caution" role="alert">
+          <p>{`${VAULT_PROBLEM[state][0]!.toUpperCase()}${VAULT_PROBLEM[state].slice(1)}.`}</p>
+          {state === "newer" ? (
+            <button type="button" className="secondary small" onClick={() => location.reload()}>
+              Reload the page
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {(state === null || state === "newer" || state === "damaged") && error ? <p className="error-text" role="alert">{error}</p> : null}
+
+      {state === null || state === "newer" || state === "damaged" ? null : !unlocked ? (
         <form
           className="options narrow"
           onSubmit={(e) => {
@@ -94,27 +143,55 @@ export function VaultPage() {
       ) : (
         <section className="options">
           <div className="actions spread">
-            <label className="secondary button">
+            <label className="secondary button file-button">
               <Icon name="file" /> Add files
-              <input type="file" multiple hidden onChange={(e) => void add(e.currentTarget.files)} />
+              <input
+                type="file"
+                multiple
+                aria-label="Add files to the vault"
+                onClick={() => vault.expectPicker()}
+                ref={(el) => {
+                  const closed = () => vault.pickerClosed();
+                  el?.addEventListener("cancel", closed);
+                  return () => el?.removeEventListener("cancel", closed);
+                }}
+                onChange={(e) => {
+                  vault.pickerClosed();
+                  void add([...(e.currentTarget.files ?? [])]);
+                  // The same file can be chosen again.
+                  e.currentTarget.value = "";
+                }}
+              />
             </label>
             <button type="button" className="secondary" onClick={() => vault.lock()}>
               <Icon name="lock" /> Lock now
             </button>
           </div>
           {error ? <p className="error-text" role="alert">{error}</p> : null}
-          {files.length ? (
+          {unreadable.length ? (
+            <div className="caution" role="status">
+              <p>
+                {unreadable.length === 1 ? "1 file here cannot be read: it is" : `${unreadable.length} files here cannot be read: they are`} damaged, or saved by another version of pdfvault. The others are listed below.
+              </p>
+              <ConfirmButton confirm={unreadable.length === 1 ? "Delete it for good" : `Delete all ${unreadable.length} for good`} onConfirm={() => void remove(unreadable)}>
+                Delete what cannot be read
+              </ConfirmButton>
+            </div>
+          ) : null}
+          {files === null ? (
+            <p className="note">Opening…</p>
+          ) : files.length ? (
             <ul className="files out">
               {files.map((f) => (
                 <li key={f.id}>
                   <span className="name">{f.name}</span>
                   <span className="size">{bytes(f.size)}</span>
-                  <button type="button" className="secondary small" onClick={async () => download(f.name, await vault.read(f.id))}>
+                  <button type="button" className="secondary small" onClick={() => void save(f)}>
                     <Icon name="download" /> Download
                   </button>
-                  <button type="button" className="icon" onClick={() => void vault.remove(f.id)} aria-label={`Delete ${f.name}`}>
+                  <ConfirmButton className="icon" confirm="Delete for good" onConfirm={() => void remove([f.id])} aria-label={`Delete ${f.name}`}>
                     <Icon name="trash" />
-                  </button>
+                  </ConfirmButton>
                 </li>
               ))}
             </ul>
@@ -124,7 +201,7 @@ export function VaultPage() {
         </section>
       )}
 
-      {exists ? (
+      {state !== null && state !== "none" ? (
         <section className="danger">
           <h2>Emergency wipe</h2>
           <p>Deletes the vault and everything in it from this browser, immediately. There is no undo.</p>

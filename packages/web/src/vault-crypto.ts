@@ -19,6 +19,15 @@ export const VERIFIER = "pdfvault-vault";
 /** A record sealed with the vault key: pqbox's ciphertext object. */
 export type Sealed = Uint8Array;
 
+/**
+ * Whether a stored value has the shape of what `seal` writes for `plainLength`
+ * bytes: "PQB", format 2, AEAD, XChaCha20-Poly1305, 24-byte nonce, ciphertext,
+ * 16-byte tag. A value that does not is damaged, whatever the passphrase.
+ */
+export function sealedLooksRight(sealed: unknown, plainLength: number): boolean {
+  return sealed instanceof Uint8Array && sealed.length === 6 + 24 + plainLength + 16 && [0x50, 0x51, 0x42, 0x02, 0x31, 0x01].every((b, i) => sealed[i] === b);
+}
+
 type Pqbox = typeof import("pqbox");
 let loading: Promise<Pqbox> | undefined;
 

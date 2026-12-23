@@ -14,6 +14,7 @@
   --accent-ink: #ffffff;
   --accent-soft: #e0f0eb;
   --danger: #b42318;
+  --danger-ink: #ffffff;
   --danger-soft: #fdecea;
   --warn-soft: #fff4dc;
   --focus: #0e6b5c;
@@ -40,6 +41,7 @@
     --accent-ink: #062019;
     --accent-soft: #14322b;
     --danger: #f2877d;
+    --danger-ink: #2a0b08;
     --danger-soft: #3a1a17;
     --warn-soft: #3a2d12;
     --focus: #45c4a8;
@@ -688,7 +690,7 @@ button:disabled {
 }
 .danger-button {
   background: var(--danger);
-  color: #fff;
+  color: var(--danger-ink);
 }
 
 .vault-picker {
@@ -708,6 +710,11 @@ button:disabled {
   display: flex;
   justify-content: space-between;
   gap: 10px;
+}
+.vault-picker li .link {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
 }
 
 .progress {
@@ -786,6 +793,23 @@ button:disabled {
   color: var(--muted);
   font-size: 0.92rem;
   margin: 0;
+}
+/* What a person must know before going on, or about what they just got. */
+.caution {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 14px;
+  background: var(--warn-soft);
+  border-radius: var(--radius-sm);
+  font-size: 0.92rem;
+}
+.caution p {
+  margin: 0;
+}
+.vault .caution {
+  margin-bottom: 14px;
 }
 
 /* ---------------------------------------------------------------- viewer */

@@ -6,6 +6,7 @@
 import { runKdf } from "./runner.ts";
 import {
   FORMAT_VERSION,
+  VERIFIER,
   checkVerifier,
   label,
   makeVerifier,
@@ -14,6 +15,7 @@ import {
   openJson,
   seal,
   sealJson,
+  sealedLooksRight,
   type Sealed,
 } from "./vault-crypto.ts";
 
@@ -36,6 +38,29 @@ function current<T extends { v: number }>(record: unknown): T | undefined {
     ? (record as T)
     : undefined;
 }
+
+/**
+ * What is on this device: no vault, one this version opens, one written by an
+ * `older` or `newer` version, or one whose header is `damaged`, which no
+ * passphrase can open.
+ */
+export type VaultState = "none" | "ready" | "older" | "newer" | "damaged";
+
+function stateOf(header: unknown): VaultState {
+  if (header === undefined) return "none";
+  const h = (header ?? {}) as Partial<Record<keyof Header, unknown>>;
+  if (typeof h.v === "number" && h.v < FORMAT_VERSION) return "older";
+  if (typeof h.v === "number" && h.v > FORMAT_VERSION) return "newer";
+  const whole = h.v === FORMAT_VERSION && h.salt instanceof Uint8Array && h.salt.length === 16 && sealedLooksRight(h.verifier, VERIFIER.length);
+  return whole ? "ready" : "damaged";
+}
+
+/** Why a vault in this state cannot be opened or written to. */
+export const VAULT_PROBLEM: Record<Exclude<VaultState, "none" | "ready">, string> = {
+  older: "this vault was saved by an earlier version of pdfvault, in a format this version cannot open",
+  newer: "this vault was saved by a newer version of pdfvault: reload the page to update",
+  damaged: "this vault is damaged: the part every passphrase is checked against cannot be read, so no passphrase can open it",
+};
 
 interface StoredFile {
   v: typeof FORMAT_VERSION;
@@ -83,6 +108,36 @@ async function tx<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectS
   }
 }
 
+/**
+ * Look at the header and write, in one transaction: another tab cannot create,
+ * replace or wipe the vault in between. `write` throws to write nothing.
+ */
+async function withHeader(write: (header: unknown, t: IDBTransaction) => void): Promise<void> {
+  const db = await idb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const t = db.transaction(["header", "files"], "readwrite");
+      let refused: unknown;
+      const read = t.objectStore("header").get("header");
+      read.onsuccess = () => {
+        try {
+          write(read.result, t);
+        } catch (e) {
+          refused = e;
+          t.abort();
+        }
+      };
+      t.oncomplete = () => resolve();
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(refused ?? t.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+const sameBytes = (a: Uint8Array, b: unknown) => b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
+
 /** What to tell the user when a file could not be kept in the vault. */
 export function storeFailure(e: unknown): string {
   const name = e instanceof DOMException || e instanceof Error ? e.name : "";
@@ -90,17 +145,32 @@ export function storeFailure(e: unknown): string {
   return `the file was not saved to the vault: ${e instanceof Error ? e.message : String(e)}`;
 }
 
+class VaultReplaced extends Error {
+  constructor() {
+    super("this vault was wiped or replaced in another tab");
+  }
+}
+
 type Listener = () => void;
 
 class Vault {
   #key: Uint8Array | null = null;
+  /** The salt of the vault this key opens: tells it from one created since in another tab. */
+  #salt: Uint8Array | null = null;
+  /** The system's file picker is open for the vault: on a phone it hides the page. */
+  #picking = false;
+  #seen = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #listeners = new Set<Listener>();
 
   constructor() {
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "hidden") this.lock();
+        if (document.visibilityState !== "hidden") {
+          // Timers stand still while a phone shows its file picker.
+          if (this.#picking && Date.now() - this.#seen > AUTO_LOCK_MS) this.lock();
+          this.#picking = false;
+        } else if (!this.#picking) this.lock();
       });
       for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => this.#touch(), { passive: true });
     }
@@ -117,6 +187,7 @@ class Vault {
 
   #touch() {
     if (!this.#key) return;
+    this.#seen = Date.now();
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => this.lock(), AUTO_LOCK_MS);
   }
@@ -129,47 +200,66 @@ class Vault {
     return tx<unknown>("header", "readonly", (s) => s.get("header"));
   }
 
-  async exists(): Promise<boolean> {
-    return current<Header>(await this.#header()) !== undefined;
+  async state(): Promise<VaultState> {
+    return stateOf(await this.#header());
+  }
+
+  /** The next time the page is hidden, it is by the file picker the vault opened: do not lock for it. */
+  expectPicker() {
+    this.#picking = true;
+  }
+
+  pickerClosed() {
+    this.#picking = false;
+  }
+
+  #open(key: Uint8Array, salt: Uint8Array) {
+    this.#key = key;
+    this.#salt = salt;
+    this.#touch();
+    this.#emit();
   }
 
   async create(passphrase: string): Promise<void> {
     if (passphrase.length < 8) throw new Error("use at least 8 characters");
-    const old = await this.#header();
-    if (current<Header>(old)) throw new Error("a vault already exists here");
-    // Written by a newer version of the app (this page is out of date): never erase it.
-    const version = (old as { v?: unknown } | undefined)?.v;
-    if (typeof version === "number" && version > FORMAT_VERSION) {
-      throw new Error("this vault was saved by a newer version of pdfvault: reload the page to update");
-    }
-    // A vault in an earlier format cannot be opened any more: start clean.
-    if (old !== undefined) await tx("files", "readwrite", (s) => s.clear());
+    const refuse = (state: VaultState) => {
+      if (state === "ready") throw new Error("a vault already exists here");
+      // Written by a newer version of the app (this page is out of date), or damaged: never erase it from here.
+      if (state === "newer" || state === "damaged") throw new Error(VAULT_PROBLEM[state]);
+    };
+    refuse(await this.state());
     const salt = await newSalt();
     const key = await runKdf(passphrase, salt);
     const header: Header = { v: FORMAT_VERSION, salt, verifier: await makeVerifier(key) };
-    await tx("header", "readwrite", (s) => s.put(header, "header"));
-    this.#key = key;
-    this.#touch();
-    this.#emit();
+    await withHeader((old, t) => {
+      // Another tab may have created one while the key was derived.
+      refuse(stateOf(old));
+      // A vault in an earlier format cannot be opened any more, and the page says so: start clean.
+      if (old !== undefined) t.objectStore("files").clear();
+      t.objectStore("header").put(header, "header");
+    });
+    this.#open(key, salt);
   }
 
   async unlock(passphrase: string): Promise<void> {
-    const header = current<Header>(await this.#header());
-    if (!header) throw new Error("there is no vault on this device");
-    const key = await runKdf(passphrase, header.salt);
-    if (!(await checkVerifier(key, header.verifier))) {
+    const header = await this.#header();
+    const state = stateOf(header);
+    if (state === "none") throw new Error("there is no vault on this device");
+    if (state !== "ready") throw new Error(VAULT_PROBLEM[state]);
+    const { salt, verifier } = header as Header;
+    const key = await runKdf(passphrase, salt);
+    if (!(await checkVerifier(key, verifier))) {
       key.fill(0);
       throw new Error("wrong passphrase");
     }
-    this.#key = key;
-    this.#touch();
-    this.#emit();
+    this.#open(key, salt);
   }
 
   lock() {
     if (!this.#key) return;
     // Dropped, not overwritten: a save still in flight keeps the bytes it was given.
     this.#key = null;
+    this.#salt = null;
     clearTimeout(this.#timer);
     this.#emit();
   }
@@ -187,6 +277,7 @@ class Vault {
    */
   async add(name: string, type: string, bytes: Uint8Array): Promise<VaultFile> {
     const key = this.#need();
+    const salt = this.#salt;
     const id = crypto.randomUUID();
     const file: VaultFile = { id, name, type, size: bytes.length, added: Date.now() };
     const stored: StoredFile = {
@@ -195,24 +286,52 @@ class Vault {
       meta: await sealJson(key, label(`meta:${id}`), file),
       data: await seal(key, label(`data:${id}`), bytes),
     };
-    await tx("files", "readwrite", (s) => s.put(stored));
+    try {
+      await withHeader((header, t) => {
+        // Sealed with this tab's key: in a vault made since, nobody could open it.
+        if (!salt || stateOf(header) !== "ready" || !sameBytes(salt, (header as Header).salt)) throw new VaultReplaced();
+        t.objectStore("files").put(stored);
+      });
+    } catch (e) {
+      if (e instanceof VaultReplaced) this.lock();
+      throw e;
+    }
     this.#emit();
     return file;
   }
 
-  async list(): Promise<VaultFile[]> {
+  /** The files, newest first, and the ids of those that cannot be read: one of them must not hide the others. */
+  async contents(): Promise<{ files: VaultFile[]; unreadable: string[] }> {
     const key = this.#need();
     const all = await tx<unknown[]>("files", "readonly", (s) => s.getAll());
-    const readable = all.map((f) => current<StoredFile>(f)).filter((f) => f !== undefined);
-    const files = await Promise.all(readable.map((f) => openJson<VaultFile>(key, label(`meta:${f.id}`), f.meta)));
-    return files.sort((a, b) => b.added - a.added);
+    const files: VaultFile[] = [];
+    const unreadable: string[] = [];
+    for (const record of all) {
+      const id = String((record as { id?: unknown }).id);
+      try {
+        const f = current<StoredFile>(record);
+        if (!f) throw new Error("saved by another version");
+        files.push(await openJson<VaultFile>(key, label(`meta:${id}`), f.meta));
+      } catch {
+        unreadable.push(id);
+      }
+    }
+    return { files: files.sort((a, b) => b.added - a.added), unreadable };
+  }
+
+  async list(): Promise<VaultFile[]> {
+    return (await this.contents()).files;
   }
 
   async read(id: string): Promise<Uint8Array> {
     const key = this.#need();
     const f = current<StoredFile>(await tx<unknown>("files", "readonly", (s) => s.get(id)));
-    if (!f) throw new Error("file not found");
-    return open(key, label(`data:${id}`), f.data);
+    if (!f) throw new Error("this file is no longer in the vault");
+    try {
+      return await open(key, label(`data:${id}`), f.data);
+    } catch {
+      throw new Error("this file is damaged in the vault and cannot be opened");
+    }
   }
 
   async remove(id: string): Promise<void> {
@@ -224,6 +343,7 @@ class Vault {
   /** Emergency wipe: forget the key and delete the whole database. */
   async wipe(): Promise<void> {
     this.#key = null;
+    this.#salt = null;
     clearTimeout(this.#timer);
     await new Promise<void>((resolve, reject) => {
       const req = indexedDB.deleteDatabase(DB);

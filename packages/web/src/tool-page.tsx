@@ -174,12 +174,22 @@ export function Drop({
 export function VaultPicker({ onPick }: { onPick: (f: InFile) => void }) {
   const unlocked = useSyncExternalStore((fn) => vault.subscribe(fn), () => vault.unlocked);
   const [files, setFiles] = useState<VaultFile[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   if (!unlocked) return null;
+  const failed = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
+  const pick = async (f: VaultFile) => {
+    setProblem(null);
+    try {
+      onPick({ key: crypto.randomUUID(), name: f.name, bytes: await vault.read(f.id) });
+    } catch (e) {
+      failed(e);
+    }
+  };
   return (
     <details
       className="vault-picker"
       onToggle={(e) => {
-        if ((e.currentTarget as HTMLDetailsElement).open) void vault.list().then(setFiles);
+        if ((e.currentTarget as HTMLDetailsElement).open) void vault.list().then(setFiles, failed);
       }}
     >
       <summary>
@@ -189,7 +199,7 @@ export function VaultPicker({ onPick }: { onPick: (f: InFile) => void }) {
         <ul>
           {files.map((f) => (
             <li key={f.id}>
-              <button type="button" className="link" onClick={async () => onPick({ key: crypto.randomUUID(), name: f.name, bytes: await vault.read(f.id) })}>
+              <button type="button" className="link" onClick={() => void pick(f)}>
                 {f.name}
               </button>
               <span className="size">{bytes(f.size)}</span>
@@ -197,8 +207,13 @@ export function VaultPicker({ onPick }: { onPick: (f: InFile) => void }) {
           ))}
         </ul>
       ) : (
-        <p className="note">{files ? "The vault is empty." : "Opening…"}</p>
+        <p className="note">{files ? "The vault is empty." : problem ? "" : "Opening…"}</p>
       )}
+      {problem ? (
+        <p className="error-text" role="alert">
+          {problem}
+        </p>
+      ) : null}
     </details>
   );
 }
