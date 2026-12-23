@@ -92,7 +92,9 @@ files.sort();
 const lazy = files.filter((f) => f.startsWith("fonts/") || f === "wasm/render.wasm" || f === "wasm/ocr.wasm" || f === "wasm/office.wasm");
 // Models stay out of both lists: only the user's "Download" puts them on the device.
 const precache = ["./", ...files.filter((f) => f !== "index.html" && !f.startsWith("models/") && !lazy.includes(f))];
-const manifest = { version: hash.digest("hex").slice(0, 16), precache, lazy };
+// The names of the lazy files are the same in every version: their hash tells the versions apart.
+const integrity = async (f: string) => `sha256-${createHash("sha256").update(new Uint8Array(await Bun.file(`${dist}/${f}`).arrayBuffer())).digest("base64")}`;
+const manifest = { version: hash.digest("hex").slice(0, 16), precache, lazy: await Promise.all(lazy.map(async (f) => [f, await integrity(f)])) };
 
 check(
   await Bun.build({

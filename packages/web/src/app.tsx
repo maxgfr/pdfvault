@@ -8,6 +8,7 @@ import { ScanPage } from "./scan/scan-page.tsx";
 import { ToolPage } from "./tool-page.tsx";
 import { VaultPage } from "./vault-page.tsx";
 import { ViewerPage } from "./viewer-page.tsx";
+import { update, useUpdate } from "./update.ts";
 import { vault } from "./vault.ts";
 import { useWorkspace } from "./workspace.ts";
 
@@ -41,6 +42,7 @@ export function App() {
   const unlocked = useSyncExternalStore((fn) => vault.subscribe(fn), () => vault.unlocked);
   const { offlineReady } = useOffline();
   const files = useWorkspace();
+  const newVersion = useUpdate();
   useEffect(() => {
     const titles: Record<string, string> = { vault: "Vault", view: "PDF viewer", edit: "Edit PDF", scan: "Scan documents", privacy: "Privacy" };
     document.title = tool ? `${tool.title} · pdfvault` : titles[route] ? `${titles[route]} · pdfvault` : "pdfvault: private PDF tools";
@@ -96,6 +98,15 @@ export function App() {
           <Icon name="shield" /> Your files stay on this device.{" "}
           {offlineReady ? <span className="pill">Available offline</span> : null}
         </p>
+        {newVersion !== "none" ? (
+          <p role="status">
+            A new version is ready.{" "}
+            {newVersion === "other-tabs" ? "Close the other pdfvault tabs first: " : newVersion === "unsaved" ? "Download your work first, a reload would lose it: " : null}
+            <button type="button" className="link" onClick={update}>
+              Update now
+            </button>
+          </p>
+        ) : null}
         <p>
           Also a CLI: <code>bunx pdfvault compress file.pdf</code> ·{" "}
           <a href="https://github.com/maxgfr/pdfvault" rel="noopener noreferrer">

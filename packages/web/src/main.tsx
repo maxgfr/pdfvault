@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./app.tsx";
-import { scriptURL } from "./trusted.ts";
 import { guardUnsavedWork } from "./unsaved.ts";
+import { registerServiceWorker } from "./update.ts";
 import { readFiles, workspace } from "./workspace.ts";
 
 // GitHub Pages cannot send frame-ancestors; refuse to run inside a frame.
@@ -25,5 +25,5 @@ launchQueue?.setConsumer(async ({ files }) => {
 
 const secure = location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1";
 if ("serviceWorker" in navigator && secure) {
-  void navigator.serviceWorker.register(scriptURL("./sw.js"), { scope: "./" }).catch(() => {});
+  void registerServiceWorker().catch(() => {});
 }

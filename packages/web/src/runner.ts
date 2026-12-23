@@ -16,7 +16,10 @@ const LOADING: Record<ModuleName, string> = { core: "engine", render: "page rend
 function compile(name: ModuleName): Promise<WebAssembly.Module> {
   let p = compiled.get(name);
   if (!p) {
-    p = WebAssembly.compileStreaming(fetch(new URL(`./wasm/${name}.wasm`, location.href)));
+    p = WebAssembly.compileStreaming(fetch(new URL(`./wasm/${name}.wasm`, location.href))).catch((e: unknown) => {
+      const why = navigator.onLine ? "If pdfvault was updated since this page opened, close its tabs and open it again." : "You are offline, and this part was not used before on this device.";
+      throw new EngineError("internal", `The ${LOADING[name]} could not be loaded. ${why} (${e instanceof Error ? e.message : String(e)})`);
+    });
     p.catch(() => compiled.delete(name));
     compiled.set(name, p);
   }

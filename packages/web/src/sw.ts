@@ -6,13 +6,13 @@
 // own cache (models.ts).
 
 const sw = self as unknown as ServiceWorkerGlobalScope;
-declare const __MANIFEST__: { version: string; precache: string[]; lazy: string[] };
+declare const __MANIFEST__: { version: string; precache: string[]; lazy: [path: string, integrity: string][] };
 
 const { version, precache, lazy } = __MANIFEST__;
 const CACHE = `pdfvault-${version}`;
 const scope = new URL(sw.registration.scope);
 const abs = (p: string) => new URL(p, scope).href;
-const lazySet = new Set(lazy.map(abs));
+const lazyFiles = new Map(lazy.map(([p, integrity]) => [abs(p), integrity]));
 // Files shared to the app wait here until the page takes them (scan/session.ts).
 const INBOX = "pdfvault-inbox";
 // Downloaded OCR models (models.ts MODEL_CACHE): pinned files that outlive
@@ -23,14 +23,28 @@ const SHARE_TARGET = abs("./share-target");
 // Straight from the network, past the browser's HTTP cache: GitHub Pages
 // sends max-age=600, and a version cache filled with the previous deploy's
 // index.html (or wasm, whose names carry no hash) keeps users on it.
-const fresh = (url: string) => new Request(url, { cache: "reload" });
+// `integrity` refuses a lazy file of another version: once a new one is
+// published, a page of this one must not get its renderer from it.
+const fresh = (url: string, integrity?: string) => new Request(url, { cache: "reload", integrity });
 
 sw.addEventListener("install", (event: ExtendableEvent) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((c) => c.addAll(precache.map((p) => fresh(abs(p)))))
-      .then(() => sw.skipWaiting()),
+      .then((c) => c.addAll(precache.map((p) => fresh(abs(p))))),
+  );
+});
+
+// The page asks to start this version (update.ts). It takes over every tab at
+// once, so the others have to be closed first.
+sw.addEventListener("message", (event: ExtendableMessageEvent) => {
+  if (event.data !== "update") return;
+  event.waitUntil(
+    (async () => {
+      const tabs = (await sw.clients.matchAll({ type: "window", includeUncontrolled: true })).filter((c) => c.url.startsWith(scope.href));
+      if (tabs.length > 1) event.source?.postMessage("other-tabs");
+      else await sw.skipWaiting();
+    })(),
   );
 });
 
@@ -76,8 +90,9 @@ sw.addEventListener("fetch", (event: FetchEvent) => {
       const cache = await caches.open(CACHE);
       const hit = await cache.match(key);
       if (hit) return hit;
-      const keep = lazySet.has(key) || key === abs("./");
-      const res = await fetch(keep && req.mode !== "navigate" ? fresh(key) : req);
+      const integrity = lazyFiles.get(key);
+      const keep = integrity !== undefined || key === abs("./");
+      const res = await fetch(keep && req.mode !== "navigate" ? fresh(key, integrity) : req);
       if (res.ok && keep) await cache.put(key, res.clone());
       return res;
     })(),
