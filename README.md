@@ -7,10 +7,7 @@
 [![CI](https://github.com/maxgfr/pdfvault/actions/workflows/ci.yml/badge.svg)](https://github.com/maxgfr/pdfvault/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/maxgfr/pdfvault)](https://github.com/maxgfr/pdfvault/releases)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/home-dark.png">
-  <img alt="pdfvault home page: a drop zone for PDFs and photos, with the tools below" src="docs/home-light.png" width="800">
-</picture>
+[![Demo: a contract is opened, the time of an event is changed right in the page, a signature is drawn and placed, and the PDF is saved](docs/demo.webp)](https://pdfvault.maxgfr.fr/)
 
 ## Why
 
