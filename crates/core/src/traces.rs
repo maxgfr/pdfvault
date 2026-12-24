@@ -28,6 +28,9 @@ use std::ops::Range;
 const MASK: &str = "\u{2588}\u{2588}\u{2588}";
 /// Words shorter than this are only looked for whole: "Li" is not in "list".
 const LONG: usize = 4;
+/// Letters of a word written in pieces ("NA ME"): fewer is chance ("a m"),
+/// and no name has more.
+const PIECES: std::ops::RangeInclusive<usize> = 3..=32;
 
 /// What a redaction did outside of the pages, for the user to know.
 #[derive(Debug, Serialize, Default, Clone, PartialEq, Eq)]
@@ -64,6 +67,15 @@ struct Token {
     word: String,
     /// Written with a small first letter: not a name, not a number.
     plain: bool,
+    /// Only a space is between it and the word before: it may be the rest of
+    /// that word.
+    near: bool,
+}
+
+impl Token {
+    fn letter(&self) -> bool {
+        self.word.chars().nth(1).is_none()
+    }
 }
 
 /// Scripts written without spaces between words: each character is a word,
@@ -78,6 +90,7 @@ fn unspaced(c: char) -> bool {
 fn tokens(text: &str) -> Vec<Token> {
     let mut out: Vec<Token> = vec![];
     let mut open = false;
+    let mut near = false;
     for (i, c) in text.char_indices() {
         // Where a word may be cut, and characters without width.
         if matches!(c, '\u{ad}' | '\u{200b}'..='\u{200d}' | '\u{feff}') {
@@ -85,6 +98,7 @@ fn tokens(text: &str) -> Vec<Token> {
         }
         if !c.is_alphanumeric() {
             open = false;
+            near &= c.is_whitespace();
             continue;
         }
         if !open || unspaced(c) {
@@ -92,9 +106,11 @@ fn tokens(text: &str) -> Vec<Token> {
                 at: i..i,
                 word: String::new(),
                 plain: c.is_lowercase(),
+                near: near && !unspaced(c),
             });
         }
         open = !unspaced(c);
+        near = open;
         let t = out.last_mut().expect("pushed above");
         t.at.end = i + c.len_utf8();
         match c {
@@ -109,8 +125,38 @@ fn tokens(text: &str) -> Vec<Token> {
     out
 }
 
-/// A word, or two in a row.
+/// A word, or two in a row. A word written in pieces keeps its spaces.
 type Term = (String, Option<String>);
+
+/// Where neighbours can be the pieces of one word ("NA ME"), with these
+/// pieces. Plain words are not ("may be", "in to"), and what single letters
+/// spell is for [`spaced_words`].
+fn in_pieces(words: &[&Token]) -> Vec<(Range<usize>, String)> {
+    let mut out = vec![];
+    for (i, first) in words.iter().enumerate() {
+        let mut letters = first.word.chars().count();
+        let (mut plain, mut single) = (first.plain, first.letter());
+        let mut pieces = first.word.clone();
+        for (j, t) in words.iter().enumerate().skip(i + 1) {
+            letters += t.word.chars().count();
+            if !t.near || letters > *PIECES.end() {
+                break;
+            }
+            plain &= t.plain;
+            single &= t.letter();
+            pieces.push(' ');
+            pieces.push_str(&t.word);
+            if !plain && !single && letters >= *PIECES.start() {
+                out.push((i..j + 1, pieces.clone()));
+            }
+        }
+    }
+    out
+}
+
+fn whole(pieces: &str) -> String {
+    pieces.replace(' ', "")
+}
 
 /// Words to look for, alone or two in a row.
 #[derive(Default)]
@@ -119,84 +165,109 @@ struct Secret {
     /// Those also looked for inside of longer words.
     long: Vec<String>,
     pairs: HashMap<String, HashSet<String>>,
+    /// Words written in pieces, and the pieces each was seen in.
+    split: HashMap<String, HashSet<String>>,
+    /// Only these of them, once that is known.
+    only: Option<HashSet<Term>>,
 }
 
 impl Secret {
     /// Words that follow each other. One letter says nothing by itself, and
     /// neither do two plain words in a row ("and the").
     fn learn<'a>(&mut self, words: impl IntoIterator<Item = &'a Token>) {
-        let mut before: Option<&Token> = None;
-        for t in words {
+        let words: Vec<&Token> = words.into_iter().collect();
+        for t in &words {
             let w = t.word.as_str();
-            if w.chars().nth(1).is_some()
-                && self.words.insert(w.to_owned())
-                && w.chars().nth(LONG - 1).is_some()
-            {
+            if !t.letter() && self.words.insert(w.to_owned()) && w.chars().nth(LONG - 1).is_some() {
                 self.long.push(w.to_owned());
             }
-            if let Some(b) = before
-                && !(b.plain && t.plain)
-            {
+        }
+        for two in words.windows(2) {
+            if !(two[0].plain && two[1].plain) {
                 self.pairs
-                    .entry(b.word.clone())
+                    .entry(two[0].word.clone())
                     .or_default()
-                    .insert(w.to_owned());
+                    .insert(two[1].word.clone());
             }
-            before = Some(t);
+        }
+        for (_, pieces) in in_pieces(&words) {
+            self.split.entry(whole(&pieces)).or_default().insert(pieces);
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.words.is_empty() && self.pairs.values().all(HashSet::is_empty)
-    }
-
-    fn forget(&mut self, (word, next): &Term) {
-        match next {
-            None => {
-                self.words.remove(word);
-            }
-            Some(next) => {
-                if let Some(p) = self.pairs.get_mut(word) {
-                    p.remove(next);
-                }
-            }
+        match &self.only {
+            Some(only) => only.is_empty(),
+            None => self.words.is_empty() && self.pairs.is_empty() && self.split.is_empty(),
         }
     }
 
-    /// Every term of `words` that says one of these, with the index of its
-    /// (first) word.
-    fn find(&self, words: &[&str]) -> Vec<(usize, Term)> {
-        let mut out = vec![];
-        for (i, &w) in words.iter().enumerate() {
-            if self.words.contains(w) || self.long.iter().any(|l| w.contains(l.as_str())) {
-                out.push((i, (w.to_owned(), None)));
-            }
-            if let Some(next) = words.get(i + 1)
-                && self.pairs.get(w).is_some_and(|p| p.contains(*next))
+    /// These words can be read by all: they are no secret, whole or in pieces.
+    fn forget(&mut self, words: &[&Token]) {
+        let Some(only) = &mut self.only else {
+            return;
+        };
+        let read: HashSet<&str> = words.iter().map(|t| t.word.as_str()).collect();
+        only.retain(|(w, next)| next.is_some() || !read.contains(whole(w).as_str()));
+        for two in words.windows(2) {
+            only.remove(&(two[0].word.clone(), Some(two[1].word.clone())));
+        }
+        for (_, pieces) in in_pieces(words) {
+            // The same pieces as in a box say as much as the word. Others may
+            // be two words ("Rob in", for a Robin).
+            let word = whole(&pieces);
+            if !self.words.contains(&word)
+                && self.split.get(&word).is_some_and(|p| p.contains(&pieces))
             {
-                out.push((i, (w.to_owned(), Some((*next).to_owned()))));
+                only.remove(&(word, None));
             }
+            only.remove(&(pieces, None));
+        }
+    }
+
+    /// Every term of `words` that says one of these, with where it is.
+    fn find(&self, words: &[&Token]) -> Vec<(Range<usize>, Term)> {
+        let mut out = vec![];
+        let mut add = |at: Range<usize>, term: Term, said: &dyn Fn() -> bool| {
+            if self.only.as_ref().map_or_else(said, |o| o.contains(&term)) {
+                out.push((at, term));
+            }
+        };
+        let known = |w: &str| self.words.contains(w) || self.split.contains_key(w);
+        for (i, t) in words.iter().enumerate() {
+            let w = t.word.as_str();
+            add(i..i + 1, (w.to_owned(), None), &|| {
+                known(w) || self.long.iter().any(|l| w.contains(l.as_str()))
+            });
+            if let Some(next) = words.get(i + 1) {
+                let next = &next.word;
+                add(i..i + 2, (w.to_owned(), Some(next.clone())), &|| {
+                    self.pairs.get(w).is_some_and(|p| p.contains(next))
+                });
+            }
+        }
+        for (at, pieces) in in_pieces(words) {
+            let word = whole(&pieces);
+            add(at, (pieces, None), &|| known(&word));
         }
         out
     }
 
     fn find_in(&self, text: &str) -> Vec<Term> {
         let tokens = tokens(text);
-        let words: Vec<&str> = tokens.iter().map(|t| t.word.as_str()).collect();
+        let words: Vec<&Token> = tokens.iter().collect();
         self.find(&words).into_iter().map(|(_, t)| t).collect()
     }
 
     /// `text` without the secret words; `None` when it holds none.
     fn hide(&self, text: &str) -> Option<String> {
         let tokens = tokens(text);
-        let words: Vec<&str> = tokens.iter().map(|t| t.word.as_str()).collect();
-        let mut gone: BTreeSet<usize> = BTreeSet::new();
-        for (i, (_, next)) in self.find(&words) {
-            gone.insert(i);
-            if next.is_some() {
-                gone.insert(i + 1);
-            }
-        }
+        let words: Vec<&Token> = tokens.iter().collect();
+        let gone: BTreeSet<usize> = self
+            .find(&words)
+            .into_iter()
+            .flat_map(|(at, _)| at)
+            .collect();
         if gone.is_empty() {
             return None;
         }
@@ -250,6 +321,7 @@ fn spaced_words(text: &str, words: &[Word], gap: &dyn Fn(&Token, &Token) -> f32)
                             at: t.at.clone(),
                             word: t.word.clone(),
                             plain: t.plain,
+                            near: t.near,
                         },
                         *hit,
                     )),
@@ -282,16 +354,25 @@ fn page_words(page: &Page, boxes: &[[f32; 4]]) -> Vec<Vec<Word>> {
         }
         last = Some(g);
     }
+    let glyph = |at: usize| &page.glyphs[starts.partition_point(|&s| s <= at) - 1];
+    let mut end = 0;
     let words: Vec<Word> = tokens(&text)
         .into_iter()
-        .map(|t| {
+        .map(|mut t| {
+            // Another line or column is not the rest of a word.
+            if t.near {
+                let (a, b) = (glyph(end - 1), glyph(t.at.start));
+                t.near = apart(a, b) <= a.size.max(b.size);
+            }
+            end = t.at.end;
             let next = under.partition_point(|u| u.end <= t.at.start);
             let hit = under.get(next).is_some_and(|u| u.start < t.at.end);
             (t, hit)
         })
         .collect();
-    let glyph = |t: &Token| &page.glyphs[starts.partition_point(|&s| s <= t.at.start) - 1];
-    let mut out = spaced_words(&text, &words, &|a, b| apart(glyph(a), glyph(b)));
+    let mut out = spaced_words(&text, &words, &|a, b| {
+        apart(glyph(a.at.start), glyph(b.at.start))
+    });
     out.insert(0, words);
     out
 }
@@ -802,7 +883,7 @@ pub fn clean(
     kept: Option<&[usize]>,
 ) -> Result<Traces> {
     let Redacted {
-        secret,
+        mut secret,
         unread_pages,
     } = redacted;
     let mut traces = Traces {
@@ -837,17 +918,7 @@ pub fn clean(
     doc.objects.values_mut().for_each(|o| strings.object(o));
 
     // ...without being on a page for all to read.
-    let mut secret = Secret::default();
-    for (word, next) in said {
-        match next {
-            None => {
-                secret.words.insert(word);
-            }
-            Some(next) => {
-                secret.pairs.entry(word).or_default().insert(next);
-            }
-        }
-    }
+    secret.only = Some(said);
     for (index, id) in pdf::page_ids(doc).into_iter().enumerate() {
         if secret.is_empty() {
             break;
@@ -859,10 +930,8 @@ pub fn clean(
         let boxes = boxes.get(&index).map(Vec::as_slice).unwrap_or_default();
         for words in page_words(&page, boxes) {
             for run in words.split(|(_, hit)| *hit) {
-                let words: Vec<&str> = run.iter().map(|(t, _)| t.word.as_str()).collect();
-                for (_, term) in secret.find(&words) {
-                    secret.forget(&term);
-                }
+                let words: Vec<&Token> = run.iter().map(|(t, _)| t).collect();
+                secret.forget(&words);
             }
         }
     }
@@ -966,6 +1035,52 @@ mod tests {
         let l = &t.left;
         assert_eq!((l.bookmarks, l.comments, l.fields), (3, 2, 0));
         assert!(t.unread_pages.is_empty());
+    }
+
+    #[test]
+    fn a_name_with_some_letters_set_apart_is_looked_for() {
+        // Boxed in pieces, and written whole in the bookmarks.
+        let mut b = fixtures::Builder::new();
+        b.text_page(&["Contract", "Zep hyr ine Contract"]);
+        b.outline(&[("Zephyrine", 0), ("The contract", 0)]);
+        let t = traces(b.finish(), fixtures::TRACES_NAME);
+        assert_eq!((t.cleaned.bookmarks, t.left.bookmarks), (1, 1));
+        // The other way round.
+        let mut b = fixtures::Builder::new();
+        b.text_page(&["Contract", "Zephyrine Contract"]);
+        b.outline(&[("Z EPH YR INE", 0), ("The contract", 0)]);
+        let t = traces(b.finish(), fixtures::TRACES_NAME);
+        assert_eq!((t.cleaned.bookmarks, t.left.bookmarks), (1, 1));
+        // In pieces that can still be read elsewhere, it is no secret.
+        let mut b = fixtures::Builder::new();
+        b.text_page(&["Zep hyr ine", "Zep hyr ine Contract"]);
+        b.outline(&[("Zephyrine", 0), ("Zep hyr ine", 0)]);
+        let t = traces(b.finish(), fixtures::TRACES_NAME);
+        assert_eq!((t.cleaned.bookmarks, t.left.bookmarks), (0, 2));
+
+        for (hidden, text) in [("NA ME", "Name"), ("Name", "NA ME"), ("NA ME", "N AME")] {
+            assert_eq!(secret(hidden).hide(text).as_deref(), Some(MASK), "{text}");
+        }
+    }
+
+    #[test]
+    fn ordinary_neighbours_are_not_a_word_in_pieces() {
+        // Every two neighbours of the first that make a word of the second.
+        let hidden = "He may be out, so go on to the next one. Go a way up on \
+            the hill, in to the wood. Is it at one? You can not see a lot to day.";
+        let text = "Maybe onto away upon into atone cannot alot today";
+        assert_eq!(secret(hidden).hide(text), None);
+        assert_eq!(secret(text).hide(hidden), None);
+        // The end of a line and the start of the next are not one word.
+        let mut b = fixtures::Builder::new();
+        b.text_page(&["Report", "Notes by Mar", "Tin was sold"]);
+        b.outline(&[("Martin", 0)]);
+        let json = fixtures::TRACES_NAME.replace(
+            r#""y": 698, "w": 300, "h": 14"#,
+            r#""y": 680, "w": 300, "h": 32"#,
+        );
+        let t = traces(b.finish(), &json);
+        assert_eq!((t.cleaned.bookmarks, t.left.bookmarks), (0, 1));
     }
 
     #[test]
