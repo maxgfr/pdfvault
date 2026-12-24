@@ -215,34 +215,85 @@ impl Secret {
     }
 }
 
-/// The words of a page in the order they are drawn, invisible ones included,
-/// each with whether a box takes any of it.
-fn page_words(page: &Page, boxes: &[[f32; 4]]) -> Vec<(Token, bool)> {
+/// A word of a page, and whether a box takes any of it.
+type Word = (Token, bool);
+
+/// The words that `N A M E` spells, in each row of single letters of `words`.
+/// Its words are where the letters are further apart than they usually are.
+fn spaced_words(text: &str, words: &[Word], gap: &dyn Fn(&Token, &Token) -> f32) -> Vec<Vec<Word>> {
+    let letter = |t: &Token| {
+        let mut c = text[t.at.clone()].chars();
+        c.next().is_some_and(|c| !unspaced(c)) && c.next().is_none()
+    };
+    let near = |(a, _): &Word, (b, _): &Word| {
+        let between = &text[a.at.end..b.at.start];
+        letter(a) && letter(b) && between.chars().all(char::is_whitespace)
+    };
+    words
+        .chunk_by(near)
+        .filter(|row| row.len() > 2)
+        .map(|row| {
+            let gaps: Vec<f32> = row.windows(2).map(|w| gap(&w[0].0, &w[1].0)).collect();
+            let mut sorted = gaps.clone();
+            sorted.sort_by(f32::total_cmp);
+            let usual = sorted[(sorted.len() - 1) / 2];
+            let mut out: Vec<Word> = vec![];
+            for (i, (t, hit)) in row.iter().enumerate() {
+                match out.last_mut() {
+                    Some((word, under)) if gaps[i - 1] <= usual * 1.5 => {
+                        word.at.end = t.at.end;
+                        word.word.push_str(&t.word);
+                        *under |= hit;
+                    }
+                    _ => out.push((
+                        Token {
+                            at: t.at.clone(),
+                            word: t.word.clone(),
+                            plain: t.plain,
+                        },
+                        *hit,
+                    )),
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// The words of a page in the order they are drawn, invisible ones included:
+/// all of them, then again each row of letters set apart, as the words it says.
+fn page_words(page: &Page, boxes: &[[f32; 4]]) -> Vec<Vec<Word>> {
     let mut text = String::new();
     let mut under: Vec<Range<usize>> = vec![];
+    let mut starts: Vec<usize> = vec![];
     let mut last: Option<&interp::Glyph> = None;
+    let apart = |a: &interp::Glyph, b: &interp::Glyph| {
+        (b.origin[0] - a.end[0]).hypot(b.origin[1] - a.end[1])
+    };
     for g in &page.glyphs {
-        if last.is_some_and(|l| {
-            let gap = (g.origin[0] - l.end[0]).hypot(g.origin[1] - l.end[1]);
-            gap > g.size.max(l.size) * 0.18
-        }) {
+        if last.is_some_and(|l| apart(l, g) > g.size.max(l.size) * 0.18) {
             text.push(' ');
         }
         let start = text.len();
+        starts.push(start);
         text.push_str(g.text.as_deref().unwrap_or("\u{fffd}"));
         if redact::covered(g, boxes) {
             under.push(start..text.len());
         }
         last = Some(g);
     }
-    tokens(&text)
+    let words: Vec<Word> = tokens(&text)
         .into_iter()
         .map(|t| {
             let next = under.partition_point(|u| u.end <= t.at.start);
             let hit = under.get(next).is_some_and(|u| u.start < t.at.end);
             (t, hit)
         })
-        .collect()
+        .collect();
+    let glyph = |t: &Token| &page.glyphs[starts.partition_point(|&s| s <= t.at.start) - 1];
+    let mut out = spaced_words(&text, &words, &|a, b| apart(glyph(a), glyph(b)));
+    out.insert(0, words);
+    out
 }
 
 /// What the boxes of an edit hide, read before anything is taken out.
@@ -279,8 +330,10 @@ impl Redacted {
             unread |= !known
                 || glyphs().any(|g| g.text.as_deref().is_none_or(|t| t.contains('\u{fffd}')));
         }
-        for run in page_words(page, boxes).split(|(_, hit)| !hit) {
-            self.secret.learn(run.iter().map(|(t, _)| t));
+        for words in page_words(page, boxes) {
+            for run in words.split(|(_, hit)| !hit) {
+                self.secret.learn(run.iter().map(|(t, _)| t));
+            }
         }
         if unread {
             self.unread_pages.push(index + 1);
@@ -804,10 +857,12 @@ pub fn clean(
         }
         let page = interp::interpret(doc, id);
         let boxes = boxes.get(&index).map(Vec::as_slice).unwrap_or_default();
-        for run in page_words(&page, boxes).split(|(_, hit)| *hit) {
-            let words: Vec<&str> = run.iter().map(|(t, _)| t.word.as_str()).collect();
-            for (_, term) in secret.find(&words) {
-                secret.forget(&term);
+        for words in page_words(&page, boxes) {
+            for run in words.split(|(_, hit)| *hit) {
+                let words: Vec<&str> = run.iter().map(|(t, _)| t.word.as_str()).collect();
+                for (_, term) in secret.find(&words) {
+                    secret.forget(&term);
+                }
             }
         }
     }
@@ -911,6 +966,16 @@ mod tests {
         let l = &t.left;
         assert_eq!((l.bookmarks, l.comments, l.fields), (3, 2, 0));
         assert!(t.unread_pages.is_empty());
+    }
+
+    #[test]
+    fn a_name_written_letter_by_letter_is_looked_for() {
+        let mut b = fixtures::Builder::new();
+        b.text_page(&["C o n t r a c t", "Z e p h y r i n e   C o n t r a c t"]);
+        // The second word can still be read in the title of the page.
+        b.outline(&[("Zephyrine", 0), ("The contract", 0)]);
+        let t = traces(b.finish(), fixtures::TRACES_NAME);
+        assert_eq!((t.cleaned.bookmarks, t.left.bookmarks), (1, 1));
     }
 
     #[test]
