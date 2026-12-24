@@ -1279,8 +1279,8 @@ pub(crate) fn prune_fields(doc: &mut Document, dropped: &HashSet<ObjectId>) {
     };
     let fields = form
         .get(b"Fields")
+        .and_then(|f| pdf::resolve(doc, f).as_array())
         .ok()
-        .and_then(|f| f.as_array().ok())
         .cloned()
         .unwrap_or_default();
     let left: Vec<Object> = fields

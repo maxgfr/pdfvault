@@ -1154,4 +1154,23 @@ mod tests {
         assert_eq!(images.count(), 0);
         assert!(fixtures::any_stream_contains(&out, b"Kept"));
     }
+
+    #[test]
+    fn redacting_a_field_keeps_the_others_in_the_form() {
+        let mut doc = pdf::load(&fixtures::form_pdf(), None).unwrap();
+        let form = doc.catalog().unwrap().get(b"AcroForm").unwrap();
+        let form = form.as_reference().unwrap();
+        // Many programs write the list of fields as an object of its own.
+        let fields = doc.get_dictionary(form).unwrap().get(b"Fields").cloned();
+        let fields = doc.add_object(fields.unwrap());
+        doc.get_dictionary_mut(form).unwrap().set("Fields", fields);
+        let input = pdf::save(&mut doc).unwrap();
+        let json = r#"{ "items": [{ "type": "redact", "page": 0, "x": 120, "y": 680, "w": 200, "h": 20 }] }"#;
+        let o: EditOptions = serde_json::from_str(json).unwrap();
+        let out = edit(&[input], &o).unwrap().0;
+        let doc = pdf::load(&out, None).unwrap();
+        let form = pdf::resolve(&doc, doc.catalog().unwrap().get(b"AcroForm").unwrap());
+        let fields = pdf::resolve(&doc, form.as_dict().unwrap().get(b"Fields").unwrap());
+        assert_eq!(fields.as_array().unwrap().len(), 1);
+    }
 }
