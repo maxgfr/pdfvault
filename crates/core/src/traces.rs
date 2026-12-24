@@ -39,7 +39,7 @@ pub struct Traces {
     pub attachments: usize,
     /// Places that held a redacted word and no longer do.
     pub cleaned: Places,
-    /// Places that hold text and stay.
+    /// Places that hold text and stay, in the pages kept.
     pub left: Places,
     /// Pages (1-based) with a box whose text could not be read for certain.
     pub unread_pages: Vec<usize>,
@@ -671,10 +671,56 @@ fn text_streams(doc: &mut Document) -> (HashSet<ObjectId>, HashSet<ObjectId>) {
     (text, xfa)
 }
 
+/// What the pages `kept` lead to. A document that loses or repeats a page loses
+/// its bookmarks and its form with it (see `pages::arrange`): only this stays.
+/// `None` when the order keeps every page, once, and so everything.
+fn staying(doc: &Document, kept: Option<&[usize]>) -> Option<HashSet<ObjectId>> {
+    let ids = pdf::page_ids(doc);
+    let mut order = kept?.to_vec();
+    order.sort_unstable();
+    if order.iter().copied().eq(0..ids.len()) {
+        return None;
+    }
+    let pages: HashSet<ObjectId> = order.iter().filter_map(|&p| ids.get(p).copied()).collect();
+    let mut seen = pages.clone();
+    let mut next: Vec<ObjectId> = pages.iter().copied().collect();
+    while let Some(id) = next.pop() {
+        let Some(o) = doc.objects.get(&id) else {
+            continue;
+        };
+        let mut inside = vec![o];
+        while let Some(o) = inside.pop() {
+            let d = match o {
+                Object::Reference(r) => {
+                    if seen.insert(*r) {
+                        next.push(*r);
+                    }
+                    continue;
+                }
+                Object::Array(a) => {
+                    inside.extend(a);
+                    continue;
+                }
+                Object::Dictionary(d) => d,
+                Object::Stream(s) => &s.dict,
+                _ => continue,
+            };
+            // The page tree is made anew.
+            let page = pages.contains(&id);
+            inside.extend(
+                d.iter()
+                    .filter(|(k, _)| !(page && *k == b"Parent"))
+                    .map(|(_, v)| v),
+            );
+        }
+    }
+    Some(seen)
+}
+
 /// Bookmarks, comments and filled fields that still say something.
-fn left(doc: &mut Document) -> Places {
+fn left(doc: &mut Document, stays: &dyn Fn(&ObjectId) -> bool) -> Places {
     let mut left = Places::default();
-    for o in doc.objects.values_mut() {
+    for (_, o) in doc.objects.iter_mut().filter(|(id, _)| stays(id)) {
         each_dict(o, &mut |d| {
             let kind = kind_of(d);
             let key: &[u8] = match kind {
@@ -714,6 +760,9 @@ pub fn clean(
     };
     // What nothing leads to any more is not written: no use reading it.
     doc.prune_objects();
+
+    let staying = staying(doc, kept);
+    let stays = |id: &ObjectId| staying.as_ref().is_none_or(|s| s.contains(id));
 
     // Which of the words are said somewhere...
     let mut said: HashSet<Term> = HashSet::new();
@@ -786,20 +835,24 @@ pub fn clean(
         let mut hide = |t: &str| secret.hide(t);
         let mut strings = Strings::new(&mut hide);
         for (id, o) in doc.objects.iter_mut() {
-            let before = strings.changed.fields;
+            let before = strings.changed.clone();
             strings.object(o);
+            if !stays(id) {
+                strings.changed = before;
+                continue;
+            }
             // One whose value was cleared counts once.
             if fields.contains(id) {
-                strings.changed.fields = before;
+                strings.changed.fields = before.fields;
             }
         }
         let changed = strings.changed;
         cleaned.bookmarks = changed.bookmarks;
         cleaned.comments = changed.comments;
-        cleaned.fields = fields.len() + changed.fields;
+        cleaned.fields = fields.iter().filter(|id| stays(id)).count() + changed.fields;
         cleaned.other += changed.other + usize::from(xfa);
     }
-    traces.left = left(doc);
+    traces.left = left(doc, &stays);
     Ok(traces)
 }
 
@@ -858,6 +911,24 @@ mod tests {
         let l = &t.left;
         assert_eq!((l.bookmarks, l.comments, l.fields), (3, 2, 0));
         assert!(t.unread_pages.is_empty());
+    }
+
+    #[test]
+    fn the_report_leaves_out_what_goes_with_a_deleted_page() {
+        // The bookmarks go with any page; the comments and the field with their own.
+        let kept = |pages: &str| {
+            let json = fixtures::TRACES_NAME.replacen('{', &format!(r#"{{ "kept": {pages},"#), 1);
+            let t = traces(fixtures::traces_pdf(), &json);
+            let count = |p: &Places| (p.bookmarks, p.comments, p.fields);
+            (count(&t.cleaned), count(&t.left))
+        };
+        let all = ((1, 2, 1), (3, 2, 0));
+        assert_eq!(kept("[1, 0]"), all);
+        let (first, second) = (kept("[0]"), kept("[1]"));
+        assert_eq!((first.0.0, first.1.0), (0, 0));
+        assert_eq!((second.0.0, second.1.0), (0, 0));
+        assert_eq!(first.1.1 + second.1.1, all.1.1);
+        assert_eq!(first.0.2 + second.0.2, all.0.2);
     }
 
     #[test]
