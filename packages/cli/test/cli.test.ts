@@ -32,6 +32,10 @@ describe("usage", () => {
     expect(cli(["compress", "--help"]).out).toContain("--preset <lossless|balanced|strong|extreme>");
     expect(cli(["--version"]).out.trim()).toMatch(/^\d+\.\d+\.\d+/);
     expect(cli(["compress", "--help"]).out).toContain("--grayscale, --gray");
+    // --force overwrites, for every command: the pages have an option of their own.
+    const ocr = cli(["ocr", "--help"]).out;
+    expect(ocr).toContain("  --all-pages\n");
+    expect(ocr).not.toContain("  --force\n");
   });
 
   test("usage errors exit 2", () => {
@@ -80,6 +84,7 @@ describe("running", () => {
     const again = cli(["rotate", "text-3.pdf", "-o", "r.pdf"]);
     expect(again.code).toBe(1);
     expect(again.err).toContain("--force");
+    expect(cli(["rotate", "text-3.pdf", "-o", "r.pdf", "--force=false"]).code).toBe(1);
     expect(cli(["rotate", "text-3.pdf", "-o", "r.pdf", "--force"]).code).toBe(0);
   });
 

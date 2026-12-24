@@ -965,7 +965,7 @@ export const tools: Tool[] = [
     heavy: "ocr",
     fields: [
       { kind: "number", name: "dpi", label: "Recognition resolution", unit: "DPI", min: 100, max: 400, default: 200, advanced: true },
-      { kind: "boolean", name: "force", label: "Also OCR pages that already have text", default: false },
+      { kind: "boolean", name: "force", label: "Also OCR pages that already have text", default: false, cliAlias: "all-pages" },
       pagesField(),
       password,
     ],

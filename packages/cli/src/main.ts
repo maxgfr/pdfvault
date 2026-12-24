@@ -112,7 +112,7 @@ function parseArgs(tool: Tool, args: string[]): Parsed {
       if (name === "output") {
         p.output = value ?? args[++i];
         if (p.output === undefined) throw new UsageError("--output needs a path");
-      } else (p as unknown as Record<string, boolean>)[name] = true;
+      } else (p as unknown as Record<string, boolean>)[name] = !negated && value !== "false";
       continue;
     }
     const field = fields.get(name);
@@ -312,8 +312,9 @@ Inputs may be globs ("scans/*.pdf") or "-" for stdin.
 Exit codes: 0 success, 1 a file failed, 2 usage error.`;
   }
   const opts = tool.fields.map((f) => {
-    const alias = f.cliAlias ? `, --${f.cliAlias}` : "";
-    const flag = f.kind === "boolean" ? `--${kebab(f.name)}${alias}` : `--${kebab(f.name)}${alias} <${f.kind === "select" ? f.choices.map((c) => c.value).join("|") : f.kind}>`;
+    // A name that is also a global option means the global one (--force overwrites): only the alias sets the field.
+    const names = [kebab(f.name), f.cliAlias].filter((n) => n && !GLOBAL_FLAGS.has(n)).map((n) => `--${n}`).join(", ");
+    const flag = f.kind === "boolean" ? names : `${names} <${f.kind === "select" ? f.choices.map((c) => c.value).join("|") : f.kind}>`;
     const def = "default" in f && f.default !== undefined && f.default !== "" ? ` (default: ${f.default})` : "";
     const extra = f.help ? `. ${f.help}` : "";
     return `  ${flag}\n      ${f.label}${def}${extra}`;
