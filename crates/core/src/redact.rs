@@ -329,6 +329,15 @@ fn names_in(ops: &[Op], out: &mut HashSet<Vec<u8>>) {
         .for_each(|arg| add(arg, out));
 }
 
+/// The names of what the operations draw: images and form XObjects. A font or
+/// a colour space of the same name draws none of them.
+fn drawn_names(ops: &[Op]) -> impl Iterator<Item = Vec<u8>> + '_ {
+    ops.iter()
+        .filter(|op| op.name == b"Do")
+        .filter_map(|op| op.name_arg(0))
+        .map(<[u8]>::to_vec)
+}
+
 fn stream_ops(s: &Stream) -> Option<Vec<Op>> {
     let data = s
         .decompressed_content()
@@ -348,6 +357,7 @@ pub fn clean_page(doc: &mut Document, page: ObjectId) -> Result<()> {
         return Ok(());
     }
     let mut used = HashSet::new();
+    let mut drawn = HashSet::new();
     for s in &after.streams {
         // A form without resources of its own uses the page's.
         let own = s
@@ -356,6 +366,7 @@ pub fn clean_page(doc: &mut Document, page: ObjectId) -> Result<()> {
             .is_some_and(|x| x.dict.has(b"Resources"));
         if !own {
             names_in(&s.ops, &mut used);
+            drawn.extend(drawn_names(&s.ops));
         }
     }
     pdf::own_resources(doc, page)?;
@@ -378,7 +389,9 @@ pub fn clean_page(doc: &mut Document, page: ObjectId) -> Result<()> {
             .and_then(|c| pdf::resolve(doc, c).as_dict());
         for (_, g) in glyphs.into_iter().flat_map(Dictionary::iter) {
             if let Ok(s) = pdf::resolve(doc, g).as_stream() {
-                names_in(&stream_ops(s).unwrap_or_default(), &mut used);
+                let ops = stream_ops(s).unwrap_or_default();
+                names_in(&ops, &mut used);
+                drawn.extend(drawn_names(&ops));
             }
         }
     }
@@ -392,6 +405,7 @@ pub fn clean_page(doc: &mut Document, page: ObjectId) -> Result<()> {
         let Ok(all) = res.get(key).and_then(|c| pdf::resolve(doc, c).as_dict()) else {
             continue;
         };
+        let used = if key == b"XObject" { &drawn } else { &used };
         let mut left = Dictionary::new();
         for (name, value) in all.iter().filter(|(name, _)| used.contains(*name)) {
             left.set(name.clone(), value.clone());
@@ -424,11 +438,7 @@ impl Shown<'_> {
         else {
             return;
         };
-        let names = ops.map(|ops| {
-            let mut names = HashSet::new();
-            names_in(&ops, &mut names);
-            names
-        });
+        let names = ops.map(|ops| drawn_names(&ops).collect::<HashSet<_>>());
         for (name, x) in xobjects.iter() {
             if let Ok(id) = x.as_reference()
                 && names.as_ref().is_none_or(|n| n.contains(name))

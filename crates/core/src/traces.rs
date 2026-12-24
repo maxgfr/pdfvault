@@ -985,6 +985,7 @@ mod tests {
     use super::*;
     use crate::edit::{EditOptions, edit};
     use crate::fixtures;
+    use lopdf::dictionary;
 
     fn traces(pdf: Vec<u8>, json: &str) -> Traces {
         let o: EditOptions = serde_json::from_str(json).unwrap();
@@ -1119,5 +1120,38 @@ mod tests {
         assert_eq!(t.unread_pages, vec![1]);
         let t = traces(fixtures::text_pdf(1), fixtures::TRACES_NAME);
         assert!(t.unread_pages.is_empty());
+    }
+
+    #[test]
+    fn a_redacted_image_does_not_stay_under_the_name_of_a_font() {
+        let mut b = fixtures::Builder::new();
+        let img = b.flate_image(&fixtures::line_art(60, 60), None);
+        let op = lopdf::content::Operation::new;
+        let ops = vec![
+            op("q", vec![]),
+            op("cm", [60, 0, 0, 60, 80, 80].map(Object::from).to_vec()),
+            op("Do", vec!["F1".into()]),
+            op("Q", vec![]),
+            op("BT", vec![]),
+            op("Tf", vec!["F1".into(), 12.into()]),
+            op("Td", vec![80.into(), 300.into()]),
+            op("Tj", vec![Object::string_literal("Kept")]),
+            op("ET", vec![]),
+        ];
+        let page = b.page((400.0, 400.0), ops, vec![]);
+        let page = b.doc.get_dictionary_mut(page).unwrap();
+        let res = page.get_mut(b"Resources").and_then(Object::as_dict_mut);
+        res.unwrap().set("XObject", dictionary! { "F1" => img });
+        let json =
+            r#"{ "items": [{ "type": "redact", "page": 0, "x": 70, "y": 70, "w": 80, "h": 80 }] }"#;
+        let o: EditOptions = serde_json::from_str(json).unwrap();
+        let out = edit(&[b.finish()], &o).unwrap().0;
+        let doc = pdf::load(&out, None).unwrap();
+        let images = doc.objects.values().filter(|o| {
+            let d = o.as_stream().and_then(|s| s.dict.get(b"Subtype"));
+            d.and_then(Object::as_name).is_ok_and(|n| n == b"Image")
+        });
+        assert_eq!(images.count(), 0);
+        assert!(fixtures::any_stream_contains(&out, b"Kept"));
     }
 }
