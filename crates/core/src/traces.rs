@@ -816,6 +816,7 @@ fn staying(doc: &Document, kept: Option<&[usize]>) -> Option<HashSet<ObjectId>> 
         return None;
     }
     let pages: HashSet<ObjectId> = order.iter().filter_map(|&p| ids.get(p).copied()).collect();
+    let gone: HashSet<ObjectId> = ids.into_iter().filter(|p| !pages.contains(p)).collect();
     let mut seen = pages.clone();
     let mut next: Vec<ObjectId> = pages.iter().copied().collect();
     while let Some(id) = next.pop() {
@@ -826,7 +827,8 @@ fn staying(doc: &Document, kept: Option<&[usize]>) -> Option<HashSet<ObjectId>> 
         while let Some(o) = inside.pop() {
             let d = match o {
                 Object::Reference(r) => {
-                    if seen.insert(*r) {
+                    // A link to a page that leaves does not keep it.
+                    if !gone.contains(r) && seen.insert(*r) {
                         next.push(*r);
                     }
                     continue;
@@ -1110,6 +1112,28 @@ mod tests {
         assert_eq!((second.0.0, second.1.0), (0, 0));
         assert_eq!(first.1.1 + second.1.1, all.1.1);
         assert_eq!(first.0.2 + second.0.2, all.0.2);
+    }
+
+    #[test]
+    fn the_report_leaves_out_a_deleted_page_that_a_link_leads_to() {
+        let mut b = fixtures::Builder::new();
+        let first = b.text_page(&["Contract", "Zephyrine"]);
+        let second = b.text_page(&["Terms"]);
+        let rect = || vec![70.into(), 600.into(), 90.into(), 620.into()];
+        let link = b.doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "Rect" => rect(),
+            "Dest" => vec![second.into(), "Fit".into()],
+        });
+        let note = b.doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text", "Rect" => rect(),
+            "Contents" => Object::string_literal("To check"),
+        });
+        for (page, annot) in [(first, link), (second, note)] {
+            let page = b.doc.get_dictionary_mut(page).unwrap();
+            page.set("Annots", vec![annot.into()]);
+        }
+        let json = fixtures::TRACES_NAME.replacen('{', r#"{ "kept": [0],"#, 1);
+        assert_eq!(traces(b.finish(), &json).left.comments, 0);
     }
 
     #[test]

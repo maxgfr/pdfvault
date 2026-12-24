@@ -64,6 +64,14 @@ pub fn assemble(
         page.remove(b"StructParents");
         kids.push(Object::Reference(id));
     }
+    // A link to a page left out would keep it in the file, with all it shows.
+    let left_out = page_maps
+        .iter()
+        .flatten()
+        .filter(|id| !used.contains_key(*id))
+        .copied()
+        .collect();
+    pdf::forget(&mut out, &left_out);
     let count = kids.len() as i64;
     out.objects.insert(
         pages_id,
@@ -827,6 +835,39 @@ mod tests {
             vec![0, 2]
         );
         qpdf_check(&out);
+    }
+
+    #[test]
+    fn a_link_to_a_page_left_out_does_not_keep_it() {
+        let mut b = fixtures::Builder::new();
+        let first = b.text_page(&["Index"]);
+        let second = b.text_page(&["Salaries"]);
+        let link = |to: Object| {
+            dictionary! {
+                "Type" => "Annot", "Subtype" => "Link", "Dest" => vec![to, "Fit".into()],
+                "Rect" => vec![70.into(), 700.into(), 200.into(), 720.into()],
+            }
+        };
+        let links = [link(second.into()), link(first.into())].map(|l| b.doc.add_object(l).into());
+        let page = b.doc.get_dictionary_mut(first).unwrap();
+        page.set("Annots", links.to_vec());
+        let input = b.finish();
+        for out in [
+            select(&input, "1", None).unwrap(),
+            delete(&input, "2", None).unwrap(),
+        ] {
+            assert!(!fixtures::any_stream_contains(&out, b"Salaries"));
+            // A link inside of what stays still works.
+            let doc = pdf::load(&out, None).unwrap();
+            let page = pdf::page_ids(&doc)[0];
+            let works = doc.objects.values().any(|o| {
+                let to = o.as_dict().and_then(|d| d.get(b"Dest"));
+                to.and_then(Object::as_array)
+                    .is_ok_and(|to| to[0] == Object::Reference(page))
+            });
+            assert!(works);
+            qpdf_check(&out);
+        }
     }
 
     #[test]
